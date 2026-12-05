@@ -57,7 +57,7 @@ def main() -> int:
     schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
     schema_hash = hashlib.sha256(SCHEMA_PATH.read_bytes()).hexdigest()
 
-    if manifest["schema"] != 2:
+    if manifest["schema"] != 3:
         raise SystemExit("Unsupported runtime manifest schema")
     if not re.fullmatch(r"\d+\.\d+\.\d+", manifest["ttsforge_version"]):
         raise SystemExit("Runtime TTSForge version must be an exact stable version")

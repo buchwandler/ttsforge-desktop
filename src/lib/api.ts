@@ -2,43 +2,68 @@ import type { components, paths } from "./api/generated";
 import { TTSFORGE_API_VERSION } from "./api/contract";
 import {
   mockCancelJob,
+  mockCreateDocumentJob,
   mockCreateJob,
-  mockEngines,
-  mockEngineModels,
-  mockEngineModelStatus,
-  mockCreateResourceOperation,
-  mockGetResourceOperation,
-  mockInspection,
-  mockJob,
-  mockSpacy,
-  mockTargets,
-  mockJobEvents,
-  mockListJobs,
-  mockRetryJob,
-  mockVoices,
   mockCreateNarration,
-  mockPreviewAudio,
+  mockCreateResourceOperation,
+  mockCreateVoiceProfile,
+  mockCreateDocumentVoiceProfile,
   mockDeleteNarration,
+  mockDocumentInspection,
+  mockDocumentPreflight,
+  mockDocumentVoiceRequirements,
+  mockEngines,
+  mockEngineModelStatus,
+  mockEngineModels,
   mockEngineOptions,
   mockEnsureSpacy,
+  mockGetResourceOperation,
+  mockInspectSpeechReplacementProfile,
+  mockInspectVoiceProfile,
+  mockInspection,
+  mockJob,
+  mockJobEvents,
   mockLibraryProjects,
+  mockListJobs,
+  mockPreviewAudio,
+  mockRetryJob,
   mockRuntime,
-  mockSpeechProfiles
+  mockSaveSpeechReplacementProfile,
+  mockSpeechInventory,
+  mockSpeechProfiles,
+  mockSpeakAudio,
+  mockSpacy,
+  mockTargets,
+  mockVoices
 } from "./mock";
 import type {
   BackendInfo,
   BookInspection,
   ConvertRequest,
+  DocumentInspection,
+  DocumentJobSubmission,
+  DocumentPreflightRequest,
+  DocumentVoiceProfileCreateRequest,
+  DocumentVoiceRequirements,
+  DocumentWorkflowPlan,
   EngineChoice,
+  EngineOption,
   JobStatus,
   JobSubmission,
   PreflightResponse,
   SetupResolution,
   SourceImport,
   SourceImportStatus,
+  SpeechInventory,
+  SpeechInventoryRequest,
+  SpeechReplacementProfile,
+  SpeechReplacementProfileSaveRequest,
+  SpeechSynthesizeRequest,
   SpacyModel,
   TargetChoice,
-  VoiceChoice
+  VoiceChoice,
+  VoiceProfile,
+  VoiceProfileCreateRequest
 } from "./types";
 
 let backend: BackendInfo | null = null;
@@ -670,4 +695,88 @@ export async function cancelJob(id: string, signal?: AbortSignal): Promise<JobSt
     path: { job_id: id },
     signal
   });
+}
+
+
+export async function inspectDocument(path: string, signal?: AbortSignal): Promise<DocumentInspection> {
+  if (mockMode()) return mockDocumentInspection(path);
+  return request("/api/v1/documents/inspect", "post", { body: { path }, signal });
+}
+
+export async function getDocumentVoiceRequirements(
+  path: string,
+  signal?: AbortSignal
+): Promise<DocumentVoiceRequirements> {
+  if (mockMode()) return mockDocumentVoiceRequirements(path);
+  return request("/api/v1/documents/voice-requirements", "post", { body: { path }, signal });
+}
+
+export async function preflightDocument(
+  value: DocumentPreflightRequest,
+  signal?: AbortSignal
+): Promise<DocumentWorkflowPlan> {
+  if (mockMode()) return mockDocumentPreflight(value);
+  return request("/api/v1/documents/preflight", "post", { body: value, signal });
+}
+
+export async function inspectVoiceProfile(path: string, signal?: AbortSignal): Promise<VoiceProfile> {
+  if (mockMode()) return mockInspectVoiceProfile(path);
+  return request("/api/v1/profiles/voice/inspect", "post", { body: { path }, signal });
+}
+
+export async function createVoiceProfile(
+  value: VoiceProfileCreateRequest,
+  signal?: AbortSignal
+): Promise<VoiceProfile> {
+  if (mockMode()) return mockCreateVoiceProfile(value);
+  return request("/api/v1/profiles/voice", "post", { body: value, signal });
+}
+
+export async function createDocumentVoiceProfile(
+  value: DocumentVoiceProfileCreateRequest,
+  signal?: AbortSignal
+): Promise<VoiceProfile> {
+  if (mockMode()) return mockCreateDocumentVoiceProfile(value);
+  return request("/api/v1/profiles/voice/document", "post", { body: value, signal });
+}
+
+export async function inspectSpeechReplacementProfile(
+  path: string,
+  signal?: AbortSignal
+): Promise<SpeechReplacementProfile> {
+  if (mockMode()) return mockInspectSpeechReplacementProfile(path);
+  return request("/api/v1/profiles/speech/inspect", "post", { body: { path }, signal });
+}
+
+export async function saveSpeechReplacementProfile(
+  value: SpeechReplacementProfileSaveRequest,
+  signal?: AbortSignal
+): Promise<SpeechReplacementProfile> {
+  if (mockMode()) return mockSaveSpeechReplacementProfile(value);
+  return request("/api/v1/profiles/speech", "put", { body: value, signal });
+}
+
+export async function inspectSpeechInventory(
+  value: SpeechInventoryRequest,
+  signal?: AbortSignal
+): Promise<SpeechInventory> {
+  if (mockMode()) return mockSpeechInventory(value);
+  return request("/api/v1/profiles/speech/inventory", "post", { body: value, signal });
+}
+
+export async function synthesizeSpeech(
+  value: SpeechSynthesizeRequest,
+  signal?: AbortSignal
+): Promise<Blob> {
+  if (mockMode()) return mockSpeakAudio();
+  return request("/api/v1/speech/synthesize", "post", { body: value, signal, responseType: "blob" });
+}
+
+export async function createDocumentJob(
+  value: DocumentJobSubmission,
+  signal?: AbortSignal
+): Promise<JobStatus> {
+  if (mockMode()) return mockCreateDocumentJob();
+  const created = await request("/api/v1/document-jobs", "post", { body: value, signal });
+  return getJob(created.id, signal);
 }

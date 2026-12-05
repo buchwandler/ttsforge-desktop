@@ -5,7 +5,12 @@ import type { JobError, JobEvent, JobStatus, JobSummary } from "../src/lib/types
 import { createJobTracker, type JobTrackerApi } from "../src/lib/jobs/tracker";
 import { writeJobTracker, type JobTrackerStorage } from "../src/lib/jobs/state";
 
-function status(id: string, state: JobStatus["state"], eventSequence = 0): JobStatus {
+function status(
+  id: string,
+  state: JobStatus["state"],
+  eventSequence = 0,
+  kind: JobStatus["kind"] = "audiobook"
+): JobStatus {
   return {
     id,
     state,
@@ -13,10 +18,12 @@ function status(id: string, state: JobStatus["state"], eventSequence = 0): JobSt
     started_at: null,
     finished_at: null,
     project: null,
+    workspace: kind === "document" ? "/documents/workspace" : null,
     output: null,
     narration_id: null,
     retry_of: null,
     event_sequence: eventSequence,
+    kind,
     progress: null,
     result: null,
     error: null
@@ -31,10 +38,12 @@ function summary(job: JobStatus): JobSummary {
     started_at: job.started_at,
     finished_at: job.finished_at,
     project: job.project,
+    workspace: job.workspace,
     output: job.output,
     narration_id: job.narration_id,
     retry_of: job.retry_of,
-    event_sequence: job.event_sequence
+    event_sequence: job.event_sequence,
+    kind: job.kind
   };
 }
 
@@ -187,6 +196,38 @@ describe("job tracker", () => {
 
     expect(get(tracker.state).reconnecting).toBe(true);
     expect(get(tracker.state).trackingError).toEqual(apiError);
+    tracker.dispose();
+  });
+  it("preserves document kind through persisted history, retry, and cancellation", async () => {
+    vi.useFakeTimers();
+    const failed = status("document-job", "failed", 2, "document");
+    const retried = status("document-job-retry", "queued", 0, "document");
+    const cancelled = status("document-job-retry", "cancelled", 0, "document");
+    let listed = [summary(failed)];
+    const retry = vi.fn(async () => {
+      listed = [summary(retried)];
+      return retried;
+    });
+    const cancel = vi.fn(async () => cancelled);
+    const tracker = createJobTracker({
+      storage: storage(),
+      api: api({
+        listJobs: async () => ({ jobs: listed }),
+        getJob: async (id) => id === retried.id ? retried : failed,
+        retryJob: retry,
+        cancelJob: cancel
+      })
+    });
+
+    await tracker.refreshHistory(failed.id);
+    expect(get(tracker.state).history[0].kind).toBe("document");
+    expect(get(tracker.state).job?.kind).toBe("document");
+    await tracker.retry();
+    expect(retry).toHaveBeenCalledWith(failed.id);
+    expect(get(tracker.state).job).toMatchObject({ id: retried.id, kind: "document" });
+    await tracker.cancel();
+    expect(cancel).toHaveBeenCalledWith(retried.id);
+    expect(get(tracker.state).job).toMatchObject({ state: "cancelled", kind: "document" });
     tracker.dispose();
   });
 });

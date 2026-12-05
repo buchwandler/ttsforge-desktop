@@ -1,17 +1,10 @@
 <script lang="ts">
-  import type { AppPage } from "../lib/navigation";
+  import { APP_PAGES, type AppPage } from "../lib/navigation";
 
-  export let active: AppPage = "library";
+  export let active: AppPage = "audiobooks";
   export let onNavigate: (page: AppPage) => void;
 
-  const pages: { id: AppPage; label: string }[] = [
-    { id: "library", label: "Library" },
-    { id: "new", label: "New audiobook" },
-    { id: "jobs", label: "Jobs" },
-    { id: "runtime", label: "Runtime & models" },
-    { id: "settings", label: "Settings" },
-    { id: "diagnostics", label: "Diagnostics" }
-  ];
+  const pages = APP_PAGES;
 </script>
 
 <nav aria-label="Main navigation">

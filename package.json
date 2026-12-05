@@ -2,7 +2,7 @@
   "name": "ttsforge-desktop",
   "private": true,
   "version": "0.1.0",
-  "description": "TTSForge Local Audiobook Builder desktop application",
+  "description": "TTSForge Local Speech Studio desktop application",
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {

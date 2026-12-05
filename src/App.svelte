@@ -1,11 +1,13 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import RuntimeCard from "./components/RuntimeCard.svelte";
-  import BookPanel from "./components/BookPanel.svelte";
-  import SetupPanel from "./components/SetupPanel.svelte";
-  import ProgressPanel from "./components/ProgressPanel.svelte";
+  import AudiobooksPage from "./components/AudiobooksPage.svelte";
+
+
+  import SpeakPage from "./components/SpeakPage.svelte";
+  import DocumentsPage from "./components/DocumentsPage.svelte";
+
   import JobHistory from "./components/JobHistory.svelte";
-  import PreflightReview from "./components/PreflightReview.svelte";
+  import ProgressPanel from "./components/ProgressPanel.svelte";
   import {
   configureBackend,
   createJob,
@@ -89,15 +91,18 @@
   import Navigation from "./components/Navigation.svelte";
   import LibraryPage from "./components/LibraryPage.svelte";
   import SettingsPage from "./components/SettingsPage.svelte";
+  import ProfilesPage from "./components/ProfilesPage.svelte";
   import DiagnosticsPage from "./components/DiagnosticsPage.svelte";
   import RuntimeModelsPage from "./components/RuntimeModelsPage.svelte";
   import ActiveJobCloseDialog from "./components/ActiveJobCloseDialog.svelte";
+  import { listen } from "@tauri-apps/api/event";
   import { open, save } from "@tauri-apps/plugin-dialog";
   import { openPath } from "@tauri-apps/plugin-opener";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import type { AppPage } from "./lib/navigation";
   import { createLibraryStore } from "./lib/library/store";
   import { readSettings, writeSettings, type StudioSettings } from "./lib/settings";
+  import { configureGlobalShortcuts, nativeCapabilities, type NativeCapabilities } from "./lib/native";
 
   let runtime: RuntimeStatus | null = null;
   let runtimeBusy = false;
@@ -140,12 +145,15 @@
     ? job.id
     : $jobState.history.find((item) => isActiveJob(item.state))?.id ?? null;
   $: hasActiveJob = activeJobId !== null;
-  let currentPage: AppPage = "new";
+  let currentPage: AppPage = "audiobooks";
+  let nativeActionId = 0;
+  let pendingNativeAction: { id: number; action: string; text: string | null; error: string | null } | null = null;
   let closePrompt = false;
   let closeBusy = false;
   let allowWindowClose = false;
   let closeRequestUnlisten: (() => void) | null = null;
   let settings: StudioSettings = readSettings();
+  let nativeDiagnostics: NativeCapabilities | null = null;
   const libraryStore = createLibraryStore();
   const libraryState = libraryStore.state;
   let systemInfo: SystemResponse | null = null;
@@ -194,7 +202,18 @@
 
   onMount(() => {
     let disposed = false;
+    let nativeActionUnlisten: (() => void) | null = null;
+    let instanceUnlisten: (() => void) | null = null;
     if (inTauri()) {
+      void nativeCapabilities().then((status) => { nativeDiagnostics = status; });
+      void configureGlobalShortcuts(settings.native.readSelectionShortcut, settings.native.stopSpeakingShortcut)
+        .catch((reason) => { error = reason instanceof Error ? reason.message : String(reason); });
+      void listen<{ action: string; text: string | null; error: string | null }>("ttsforge://native-action", ({ payload }) => {
+        pendingNativeAction = { ...payload, id: ++nativeActionId };
+        if (payload.action !== "stop-speaking") navigate("speak");
+      }).then((unlisten) => { if (disposed) unlisten(); else nativeActionUnlisten = unlisten; });
+      void listen<string>("ttsforge://open-command", ({ payload }) => navigate(payload as AppPage))
+        .then((unlisten) => { if (disposed) unlisten(); else instanceUnlisten = unlisten; });
       void getCurrentWindow().onCloseRequested((event) => {
         if (allowWindowClose || !hasActiveJob) return;
         event.preventDefault();
@@ -214,6 +233,8 @@
 
     return () => {
       disposed = true;
+      nativeActionUnlisten?.();
+      instanceUnlisten?.();
       closeRequestUnlisten?.();
       closeRequestUnlisten = null;
       if (languageTimer) clearTimeout(languageTimer);
@@ -791,6 +812,14 @@
   }
 
 
+
+
+
+  async function adoptDocumentJob(created: JobStatus): Promise<void> {
+    jobTracker.adopt(created);
+    await jobTracker.refreshHistory(created.id);
+  }
+
   function keepWindowOpen() {
     closePrompt = false;
   }
@@ -975,13 +1004,15 @@
   }
 
   async function refreshDiagnostics() {
-    if (!backendReady) return;
     await run(async () => {
       diagnosticsBusy = true;
       try {
-        const [system, runtimeDetails] = await Promise.all([getSystem(), getSystemRuntime()]);
-        systemInfo = system;
-        backendRuntime = runtimeDetails;
+        nativeDiagnostics = await nativeCapabilities();
+        if (backendReady) {
+          const [system, runtimeDetails] = await Promise.all([getSystem(), getSystemRuntime()]);
+          systemInfo = system;
+          backendRuntime = runtimeDetails;
+        }
       } finally {
         diagnosticsBusy = false;
       }
@@ -993,7 +1024,7 @@
     if (page === "library") void refreshLibrary();
     if (page === "diagnostics") void refreshDiagnostics();
     if (page === "runtime") void refreshRuntimePage();
-    if (page === "new") void run(async () => {
+    if (page === "audiobooks") void run(async () => {
       if (settings.speechProfilesDirectory) await refreshSpeechProfiles();
       engines = backendReady ? await listEngines() : [];
     });
@@ -1011,14 +1042,14 @@
 </script>
 
 <svelte:head>
-  <title>TTSForge | Local Audiobook Builder</title>
+  <title>TTSForge | Local Speech Studio</title>
 </svelte:head>
 
 <div class="shell">
   <header class="hero">
     <div>
       <p class="brand">TTSForge</p>
-      <p class="product-descriptor">Local Audiobook Builder</p>
+      <p class="product-descriptor">Local Speech Studio</p>
       <h1>Build an audiobook locally.</h1>
       <p class="hero-copy">
         Configure TTSForge visually while keeping conversion, models and source files on this machine.
@@ -1037,114 +1068,100 @@
     </div>
   {/if}
 
-  {#if currentPage === "new"}
-  <main class="dashboard">
-    <RuntimeCard
-      status={runtime}
+  {#if currentPage === "audiobooks"}
+    <AudiobooksPage
+      runtime={runtime}
       backendRuntime={backendRuntime}
-      busy={runtimeBusy}
+      runtimeBusy={runtimeBusy}
+      backendReady={backendReady}
       locked={hasActiveJob}
-      canRepair={false}
-      canInstall={inTauri()}
-      {backendReady}
-      onInstall={installManagedRuntime}
-      onStart={connectBackend}
-    />
-
-    <BookPanel
+      nativeFileActions={inTauri()}
+      onInstallRuntime={installManagedRuntime}
+      onStartBackend={connectBackend}
       {inspection}
-      busy={sourceBusy}
-      enabled={backendReady && !workflowBusy}
-      onPath={inspectPath}
+      sourceBusy={sourceBusy}
+      workflowBusy={workflowBusy}
+      onInspectPath={inspectPath}
       onUpload={upload}
+      enabled={!!setup && !workflowBusy && !sourceBusy}
+      {language}
+      {chapters}
+      {output}
+      {engine}
+      {target}
+      {voice}
+      {spacy}
+      pauseTiming={pauseTiming}
+      {speechProfile}
+      {engines}
+      {targets}
+      {voices}
+      {spacyModels}
+      engineOptions={engineOptions}
+      engineOptionValues={engineOptionValues}
+      {speechProfiles}
+      {previewUrl}
+      {previewBusy}
+      {spacyInstallBusy}
+      onLanguage={languageChanged}
+      onChapters={(value) => updateField("chapters", value)}
+      onOutput={outputChanged}
+      onEngine={engineChanged}
+      onTarget={targetChanged}
+      onVoice={(value) => updateField("voice", value)}
+      onSpacy={(value) => updateField("spacy", value)}
+      onPause={(value) => updateField("pause_timing", value)}
+      onSpeechProfile={updateSpeechProfile}
+      onEngineOptions={updateEngineOptions}
+      onManageEngines={() => navigate("runtime")}
+      onPreviewVoice={previewSelectedVoice}
+      onInstallSpacy={installSelectedSpacyModel}
+      onPickOutput={pickOutputPath}
+      {conversionReview}
+      {preflightConflict}
+      {canReview}
+      onReview={reviewConversion}
+      onBackFromReview={closeReview}
+      onChooseOutput={chooseAnotherOutput}
+      onReplaceOutput={replaceExistingOutput}
+      onConfirmConversion={confirmConversion}
+      {job}
+      history={$jobState.history}
+      selectedJobId={$jobState.selectedJobId}
+      events={$jobState.events}
+      historyTruncated={$jobState.historyTruncated}
+      reconnecting={$jobState.reconnecting}
+      cancelling={$jobState.cancelling}
+      actionBusy={$jobState.actionBusy}
+      trackingMessage={$jobState.trackingMessage}
+      trackingError={$jobState.trackingError}
+      onSelectJob={selectJobFromHistory}
+      onCancelJob={cancelActiveJob}
+      onRetryJob={retryFailedJob}
+      onCopyOutput={copyCompletedOutput}
+      onOpenOutput={openOutput}
+      canOpenOutput={inTauri()}
     />
 
-    <div class="span-2">
-      <SetupPanel
-        enabled={!!setup && !workflowBusy && !sourceBusy}
-        nativeFileActions={inTauri()}
-        {language}
-        {chapters}
-        {output}
-        {engine}
-        {target}
-        {voice}
-        {spacy}
-        {pauseTiming}
-        {speechProfile}
-        {engineOptions}
-        {engineOptionValues}
-        {speechProfiles}
-        {previewUrl}
-        {previewBusy}
-        {spacyInstallBusy}
-        {engines}
-        {targets}
-        {voices}
-        {spacyModels}
-        onLanguage={languageChanged}
-        onChapters={(value) => updateField("chapters", value)}
-        onOutput={outputChanged}
-        onEngine={engineChanged}
-        onTarget={targetChanged}
-        onVoice={(value) => updateField("voice", value)}
-        onSpacy={(value) => updateField("spacy", value)}
-        onPause={(value) => updateField("pause_timing", value)}
-        onSpeechProfile={updateSpeechProfile}
-        onEngineOptions={updateEngineOptions}
-        onManageEngines={() => navigate("runtime")}
-        onPreviewVoice={previewSelectedVoice}
-        onInstallSpacy={installSelectedSpacyModel}
-        onPickOutput={pickOutputPath}
-      />
 
-      <div class="convert-row">
-        <button class="primary convert" disabled={!canReview} onclick={reviewConversion}>
-          {workflowBusy ? "Preparing review…" : "Review audiobook"}
-        </button>
-        <span class="muted">
-          TTSForge selects project and output defaults unless you choose an output path.
-        </span>
-      </div>
-    </div>
-
-
-    {#if conversionReview || preflightConflict}
-      <div class="span-2">
-        <PreflightReview
-          preflight={conversionReview?.preflight || null}
-          conflict={preflightConflict}
-          busy={workflowBusy}
-          onBack={closeReview}
-          onChooseOutput={chooseAnotherOutput}
-          onReplaceOutput={replaceExistingOutput}
-          onConfirm={confirmConversion}
-        />
-      </div>
-    {/if}
-
-    <div class="span-2">
-      <JobHistory jobs={$jobState.history} selectedId={$jobState.selectedJobId} busy={$jobState.actionBusy} onSelect={selectJobFromHistory} />
-    </div>
-
-    <div class="span-2">
-      <ProgressPanel
-        {job}
-        events={$jobState.events}
-        historyTruncated={$jobState.historyTruncated}
-        reconnecting={$jobState.reconnecting}
-        cancelling={$jobState.cancelling}
-        actionBusy={$jobState.actionBusy || workflowBusy}
-        trackingMessage={$jobState.trackingMessage}
-        trackingError={$jobState.trackingError}
-        onCancel={cancelActiveJob}
-        onRetry={retryFailedJob}
-        onCopyOutput={copyCompletedOutput}
-        onOpenOutput={openOutput}
-        canOpenOutput={inTauri()}
-      />
-    </div>
-  </main>
+  {:else if currentPage === "documents"}
+    <DocumentsPage
+      backendReady={backendReady}
+      nativeFileActions={inTauri()}
+      defaultOutputDirectory={settings.defaultOutputDirectory}
+      onOpenAudiobooks={(path) => { navigate("audiobooks"); void inspectPath(path); }}
+      onJobSubmitted={adoptDocumentJob}
+    />
+  {:else if currentPage === "profiles"}
+    <ProfilesPage backendReady={backendReady} nativeFileActions={inTauri()} />
+  {:else if currentPage === "speak"}
+    <SpeakPage
+      backendReady={backendReady}
+      nativeAction={pendingNativeAction}
+      nativeFileActions={inTauri()}
+      preferences={settings.speak}
+      onPreferencesChange={(speak) => updateSettings({ speak })}
+    />
 
   {:else if currentPage === "library"}
     <LibraryPage
@@ -1168,6 +1185,8 @@
   {:else if currentPage === "settings"}
     <SettingsPage
       nativeFileActions={inTauri()}
+      nativePreferences={settings.native}
+      onNativePreferences={(native) => updateSettings({ native })}
       libraryRoot={settings.libraryRoot}
       defaultOutputDirectory={settings.defaultOutputDirectory}
       speechProfilesDirectory={settings.speechProfilesDirectory}
@@ -1181,6 +1200,7 @@
   {:else if currentPage === "diagnostics"}
     <DiagnosticsPage
       backend={backendConnection}
+      native={nativeDiagnostics}
       system={systemInfo}
       runtime={backendRuntime}
       busy={diagnosticsBusy}

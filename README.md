@@ -1,10 +1,10 @@
 # TTSForge
 
-## Local Audiobook Builder
+## Local Speech Studio
 
-TTSForge is a local-first desktop client for building audiobooks with the TTSForge Python backend. The Svelte and TypeScript interface calls the versioned local API. Rust owns runtime installation, backend supervision, native desktop actions, and shutdown.
+TTSForge Local Speech Studio is a local-first desktop client for Speak, document rendering, voice profiles, speech replacements, and audiobook production with the TTSForge Python backend. The Svelte and TypeScript interface calls the versioned local API. Rust owns runtime installation, backend supervision, native desktop actions, and shutdown.
 
-The user-facing product is TTSForge. The Tauri identifier remains `io.ttsforge.studio` to preserve existing installation and user-data identity. Do not change it without a migration plan.
+The user-facing product is TTSForge Local Speech Studio. The Tauri identifier remains `io.ttsforge.studio` to preserve existing installation and user-data identity. Do not change it without a migration plan.
 
 ## Compatibility source of truth
 
@@ -13,12 +13,13 @@ The user-facing product is TTSForge. The Tauri identifier remains `io.ttsforge.s
 | Component | Version |
 | --- | --- |
 | Python | 3.13 |
-| TTSForge distribution | 0.5.2, `ttsforge[studio]` |
+| TTSForge distribution | 0.5.3, `ttsforge[desktop]` |
 | TTSForge API | v1 |
+| Readio minimum | 0.6.9 |
 | `static-ffmpeg` | 3.0 |
 | `uv` | 0.13.7 |
 
-The OpenAPI v1 contract is vendored at `api/ttsforge-v1.openapi.json`. Its SHA-256 is `cdddbcd3d062d1d7bfc6e7b7f817087f1f756ba6c7f6cf020d2bd92d933e536d`. TypeScript wire types and contract constants are generated from that schema. Do not copy backend defaults or conversion rules into the UI.
+The OpenAPI v1 contract is vendored at `api/ttsforge-v1.openapi.json`. Its SHA-256 is `d0375712314a66667eb9d9fc0a74596ce9ee966cb7b9ab018f489fc30a834563`. TypeScript wire types and contract constants are generated from that schema. Do not copy backend defaults or conversion rules into the UI.
 
 ## Requirements
 
@@ -80,6 +81,28 @@ TTSForge supplies the engine catalog and normalized model-resource API, backed b
 The conversion workflow preserves imported source identity, asks TTSForge to resolve setup defaults, and requests preflight before job creation. It shows blockers, warnings, and output conflicts before explicit confirmation. TTSForge remains authoritative for project and output defaults.
 
 Job history, event cursors, retry, cancellation, and progress are retained in the desktop interface. When a job is active, closing the window offers two choices: minimize to the system tray and continue, or cancel the job and quit. Closing with no active job exits normally. Backend shutdown is also handled by the native application lifecycle.
+
+## Unified workflows
+
+- **Speak** supports a saved Voice Profile or a direct engine/target/voice. Speech input and generated audio remain transient and are excluded from settings and job history.
+- **Documents** inspects sources through TTSForge, configures supported outputs and casts, and tracks persistent document jobs. Book sources route to Audiobooks.
+- **Profiles** separates Voice Profiles from Speech Replacements and shows effective replacement inventory.
+- **Audiobooks** retains the existing project conversion and library workflow. Jobs presents audiobook and document jobs together.
+
+The native desktop reports audio, output devices, clipboard, selection capture, global shortcuts, autostart, tray, and single-instance availability independently in Diagnostics. Browser and mock modes report native capabilities unavailable. Selection capture currently uses X11 primary selection or a safe text-only clipboard fallback when `xclip` and `xdotool` are available. Rich clipboard formats are not overwritten. Wayland selection capture is unavailable unless a supported session mechanism is detected.
+
+## Native smoke checks
+
+The repository CI builds Linux, macOS, and Windows artifacts, but this implementation environment does not establish platform smoke-test coverage. Verify these manually on release candidates:
+
+| Platform/session | Checks |
+| --- | --- |
+| Linux X11/XWayland | Audio device enumeration/playback/stop, clipboard read, primary selection, synthetic-copy clipboard restoration, shortcuts, tray, autostart, and second-instance routing |
+| Linux Wayland | Confirm clipboard and audio capabilities independently; selection must report unavailable unless a portal implementation is present |
+| macOS | Audio/device selection, clipboard, shortcuts, autostart, tray, single-instance routing |
+| Windows | Audio/device selection, clipboard, shortcuts, autostart, tray, single-instance routing |
+
+Do not claim a smoke check for a platform unless the check was actually performed there.
 
 ## Troubleshooting
 

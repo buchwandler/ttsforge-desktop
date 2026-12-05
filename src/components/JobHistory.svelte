@@ -27,6 +27,7 @@
             disabled={busy}
             onclick={() => onSelect(item.id)}
           >
+            <span class="job-kind">{item.kind === "document" ? "Document" : "Audiobook"}</span>
             <span class="job-state">{item.state}</span>
             <span class="job-output">{item.output || item.project || item.id}</span>
             <time datetime={item.created_at}>{new Date(item.created_at).toLocaleString()}</time>
@@ -41,10 +42,11 @@
 
 <style>
   .job-list { display: grid; gap: 0.45rem; margin: 0; padding: 0; list-style: none; }
+  .job-kind { color: #b7bfce; font-size: 0.82rem; text-transform: uppercase; }
   .job-entry {
     display: grid;
     width: 100%;
-    grid-template-columns: minmax(5rem, auto) 1fr auto;
+    grid-template-columns: auto minmax(5rem, auto) 1fr auto;
     align-items: center;
     gap: 0.8rem;
     border: 1px solid #353d4c;

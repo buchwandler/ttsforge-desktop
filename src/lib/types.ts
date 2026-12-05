@@ -12,8 +12,16 @@ export interface RuntimeStatus {
   installed: boolean;
   runtimeDir: string | null;
   pythonVersion: string | null;
+  pythonRequiredVersion: string;
   ttsforgeVersion: string | null;
+  ttsforgeRequiredVersion: string;
   readioVersion: string | null;
+  readioMinVersion: string;
+  readioCompatible: boolean;
+  ffmpegAvailable: boolean;
+  ffprobeAvailable: boolean;
+  documentAdapterAvailable: boolean;
+  specialistVersions: Record<string, string | null>;
   runtimeBytes: number | null;
   freeBytes: number | null;
   message: string;
@@ -89,3 +97,18 @@ export type SourceImportStatus = components["schemas"]["SourceImportStatusRespon
 export type SetupResolution = components["schemas"]["SetupResolutionResponseModel"];
 export type PreflightResponse = components["schemas"]["PreflightResponseModel"];
 export type ApiErrorResponse = components["schemas"]["ApiErrorResponseModel"];
+
+export type JobKind = JobStatus["kind"];
+export type DocumentInspection = components["schemas"]["DocumentInspectionResponseModel"];
+export type DocumentVoiceRequirements = components["schemas"]["DocumentVoiceRequirementsResponseModel"];
+export type DocumentPreflightRequest = components["schemas"]["DocumentPreflightRequest"];
+export type DocumentWorkflowPlan = components["schemas"]["DocumentWorkflowPlanResponseModel"];
+export type DocumentJobSubmission = components["schemas"]["DocumentJobSubmissionModel"];
+export type VoiceProfile = components["schemas"]["VoiceProfileResponseModel"];
+export type VoiceProfileCreateRequest = components["schemas"]["VoiceProfileCreateRequest"];
+export type DocumentVoiceProfileCreateRequest = components["schemas"]["DocumentVoiceProfileCreateRequest"];
+export type SpeechReplacementProfile = components["schemas"]["SpeechReplacementProfileResponseModel"];
+export type SpeechReplacementProfileSaveRequest = components["schemas"]["SpeechReplacementProfileSaveRequest"];
+export type SpeechInventoryRequest = components["schemas"]["SpeechInventoryRequestModel"];
+export type SpeechInventory = components["schemas"]["SpeechInventoryResponseModel"];
+export type SpeechSynthesizeRequest = components["schemas"]["SpeechSynthesizeRequestModel"];

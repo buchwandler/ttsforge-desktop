@@ -1,17 +1,30 @@
 import type {
   BookInspection,
+  DocumentInspection,
+  DocumentPreflightRequest,
+  DocumentVoiceProfileCreateRequest,
+  DocumentVoiceRequirements,
+  DocumentWorkflowPlan,
   EngineChoice,
   EngineOption,
   EnginePackageStatus,
   JobEvent,
   JobEventsPage,
+  JobKind,
   JobStatus,
   JobSummary,
   RuntimeStatus,
   SpacyModel,
+  SpeechInventory,
+  SpeechInventoryRequest,
   SpeechProfileChoice,
+  SpeechReplacementProfile,
+  SpeechReplacementProfileSaveRequest,
+  SpeechSynthesizeRequest,
   TargetChoice,
-  VoiceChoice
+  VoiceChoice,
+  VoiceProfile,
+  VoiceProfileCreateRequest
 } from "./types";
 
 import type {
@@ -162,24 +175,27 @@ const spacy: SpacyModel[] = [
   }
 ];
 
-const jobs = new Map<string, { started: number; cancelled: boolean; retryOf: string | null }>();
+const jobs = new Map<string, { started: number; cancelled: boolean; retryOf: string | null; kind: JobKind }>();
 
 function jobStatus(
   id: string,
   state: JobStatus["state"],
   values: Partial<JobStatus> = {}
 ): JobStatus {
+  const kind = values.kind ?? jobs.get(id)?.kind ?? "audiobook";
   return {
     id,
     state,
     created_at: new Date().toISOString(),
     started_at: null,
     finished_at: null,
-    project: "/demo/Platform Decay - Martha Wells.ttsforge/book.ssmd-bundle",
+    project: kind === "audiobook" ? "/demo/Platform Decay - Martha Wells.ttsforge/book.ssmd-bundle" : null,
+    workspace: null,
     output: null,
     narration_id: null,
     retry_of: jobs.get(id)?.retryOf ?? null,
     event_sequence: 0,
+    kind,
     progress: null,
     result: null,
     error: null,
@@ -207,11 +223,19 @@ export function mockSpacy(): SpacyModel[] {
   return spacy;
 }
 
-export function mockCreateJob(retryOf: string | null = null): JobStatus {
+function createMockJob(kind: JobKind, retryOf: string | null): JobStatus {
   const id = crypto.randomUUID();
   const started = Date.now();
-  jobs.set(id, { started, cancelled: false, retryOf });
-  return jobStatus(id, "queued", { created_at: new Date(started).toISOString() });
+  jobs.set(id, { started, cancelled: false, retryOf, kind });
+  return jobStatus(id, "queued", { created_at: new Date(started).toISOString(), kind });
+}
+
+export function mockCreateJob(retryOf: string | null = null): JobStatus {
+  return createMockJob("audiobook", retryOf);
+}
+
+export function mockCreateDocumentJob(): JobStatus {
+  return createMockJob("document", null);
 }
 
 export function mockCancelJob(id: string): JobStatus {
@@ -286,32 +310,50 @@ export function mockJob(id: string): JobStatus {
     });
   }
 
+  const isDocument = job.kind === "document";
+  const output = isDocument ? "/demo/document.mp3" : "/demo/Platform Decay - Martha Wells.m4b";
+  const workspace = isDocument
+    ? "/demo/document.ttsforge-bundle"
+    : "/demo/Platform Decay - Martha Wells.ttsforge/book.ssmd-bundle";
+  const result = isDocument ? {
+    output,
+    workspace,
+    workspace_mode: "persistent" as const,
+    executed_stages: ["convert", "compile", "render"],
+    reused_stages: [],
+    warnings: [],
+    variant: "default",
+    report: null
+  } : {
+    output,
+    workspace,
+    workspace_mode: "persistent",
+    executed_stages: ["render", "compose", "export"],
+    reused_stages: ["convert", "compile", "render_plan"],
+    warnings: [],
+    variant: "default",
+    execution: null
+  };
   return jobStatus(id, "completed", {
     created_at: createdAt,
     started_at: createdAt,
     finished_at: new Date().toISOString(),
-    output: "/demo/Platform Decay - Martha Wells.m4b",
+    kind: job.kind,
+    project: isDocument ? null : "/demo/Platform Decay - Martha Wells.ttsforge/book.ssmd-bundle",
+    workspace,
+    output,
     progress: {
-      stage: "export",
+      stage: isDocument ? "render" : "export",
       kind: "stage.completed",
-      message: "M4B written",
-      package: "audioexport",
-      selector: "5-17",
+      message: isDocument ? "Document written" : "M4B written",
+      package: isDocument ? "readio" : "audioexport",
+      selector: isDocument ? "document" : "5-17",
       current: 1,
       total: 1,
       elapsed_seconds: elapsed,
       details: {}
     },
-    result: {
-      output: "/demo/Platform Decay - Martha Wells.m4b",
-      workspace: "/demo/Platform Decay - Martha Wells.ttsforge/book.ssmd-bundle",
-      workspace_mode: "persistent",
-      executed_stages: ["render", "compose", "export"],
-      reused_stages: ["convert", "compile", "render_plan"],
-      warnings: [],
-      variant: "default",
-      execution: null
-    }
+    result
   });
 }
 
@@ -324,10 +366,12 @@ function mockSummary(job: JobStatus): JobSummary {
     started_at: job.started_at,
     finished_at: job.finished_at,
     project: job.project,
+    workspace: job.workspace,
     output: job.output,
     narration_id: job.narration_id,
     retry_of: job.retry_of,
-    event_sequence: job.event_sequence
+    event_sequence: job.event_sequence,
+    kind: job.kind
   };
 }
 
@@ -347,14 +391,24 @@ export function mockJobEvents(id: string, _after = 0): JobEventsPage {
 }
 
 export function mockRetryJob(id: string): JobStatus {
-  return mockCreateJob(id);
+  return createMockJob(jobs.get(id)?.kind ?? "audiobook", id);
 }
 
 
 export function mockRuntime(): RuntimeResponse {
   return {
     python: { version: "3.13", executable: "python" },
-    packages: { ttsforge: "0.5.2", readio: "0.6.9" },
+    packages: {
+      ttsforge: "0.5.3",
+      readio: "0.6.9",
+      specialists: {
+        ssmdconvert: null,
+        ssmd: null,
+        utterplan: null,
+        voicerender: null,
+        audiocompose: null
+      }
+    },
     audio: {
       audioexport: { available: true, version: "1.0" },
       ffmpeg: { available: true, path: null },
@@ -370,8 +424,23 @@ export function mockDesktopRuntimeStatus(): RuntimeStatus {
     installed: true,
     runtimeDir: "/demo/ttsforge/runtime",
     pythonVersion: "3.13.2",
-    ttsforgeVersion: "0.5.2",
+    pythonRequiredVersion: "3.13",
+    ttsforgeVersion: "0.5.3",
+    ttsforgeRequiredVersion: "0.5.3",
     readioVersion: "0.6.9",
+    readioMinVersion: "0.6.9",
+    readioCompatible: true,
+    ffmpegAvailable: true,
+    ffprobeAvailable: true,
+    documentAdapterAvailable: true,
+    specialistVersions: {
+      ssmdconvert: "0.2.6",
+      ssmd: "0.2.6",
+      utterplan: "0.6.19",
+      voicerender: "0.2.12",
+      audiocompose: "0.3.12",
+      audioexport: "0.1.8"
+    },
     runtimeBytes: 1_200_000_000,
     freeBytes: 72_000_000_000,
     message: "Browser mock mode. Native package actions are disabled."
@@ -758,4 +827,208 @@ export function mockPreviewAudio(): Blob {
   writeText(36, "data");
   view.setUint32(40, dataLength, true);
   return new Blob([bytes], { type: "audio/wav" });
+}
+
+
+export function mockDocumentInspection(path: string): DocumentInspection {
+  const name = path.split(/[\\/]/).pop() || path;
+  const adapter = (packageName: string) => ({
+    package: packageName,
+    available: true,
+    version: "0.2.6",
+    reason: null
+  });
+  return {
+    source: path,
+    kind: "document",
+    metadata: { title: name },
+    chapters: [],
+    capabilities: {
+      chapter_selection: false,
+      persistent_workspace: true,
+      default_output_format: "mp3"
+    },
+    adapters: { pdf: adapter("pypdf"), docx: adapter("python-docx") }
+  };
+}
+
+export function mockDocumentVoiceRequirements(path: string): DocumentVoiceRequirements {
+  return {
+    source: path,
+    roles: [{ name: "narrator", blocks: 1 }],
+    default_role_candidate: "narrator",
+    uses_default_role: true,
+    implicit_blocks: 0
+  };
+}
+
+export function mockDocumentPreflight(value: DocumentPreflightRequest): DocumentWorkflowPlan {
+  const persistent = Boolean(value.bundle);
+  return {
+    schema_version: 1,
+    executable: true,
+    source: value.source,
+    workspace: value.bundle ?? null,
+    workspace_mode: persistent ? "persistent" : "temporary",
+    variant: value.variant ?? "default",
+    output: value.output ?? "/demo/document.mp3",
+    steps: [],
+    warnings: []
+  };
+}
+
+export function mockInspectVoiceProfile(path: string): VoiceProfile {
+  return {
+    path,
+    profile_id: "mock-voice-profile",
+    default_role: "narrator",
+    roles: [{
+      role: "narrator",
+      engine: "kokoro",
+      target: "en-us-medium",
+      language: "en-US",
+      voice: "af_heart",
+      speaker: null,
+      options: {},
+      binding_details: {}
+    }]
+  };
+}
+
+export function mockCreateVoiceProfile(value: VoiceProfileCreateRequest): VoiceProfile {
+  return {
+    path: value.output,
+    profile_id: "mock-voice-profile",
+    default_role: value.role,
+    roles: [{
+      role: value.role,
+      engine: value.engine,
+      target: value.target,
+      language: value.language,
+      voice: value.voice ?? null,
+      speaker: value.speaker ?? null,
+      options: value.options ?? {},
+      binding_details: {}
+    }]
+  };
+}
+
+export function mockCreateDocumentVoiceProfile(value: DocumentVoiceProfileCreateRequest): VoiceProfile {
+  const voicesByRole = value.voices ?? {};
+  const speakersByRole = value.speakers ?? {};
+  const aliases = value.aliases ?? {};
+  const roleNames = [...new Set([
+    ...Object.keys(voicesByRole),
+    ...Object.keys(speakersByRole),
+    ...Object.keys(aliases)
+  ])];
+  if (!roleNames.length) roleNames.push("narrator");
+  const defaultRole = value.default_role ?? roleNames[0] ?? "narrator";
+  const resolveRole = (role: string): string => {
+    const visited = new Set<string>();
+    let current = role;
+    while (aliases[current] && !visited.has(current)) {
+      visited.add(current);
+      current = aliases[current];
+    }
+    return current;
+  };
+  return {
+    path: value.output,
+    profile_id: "mock-cast-profile",
+    default_role: defaultRole,
+    roles: roleNames.map((role) => {
+      const bindingRole = resolveRole(role);
+      return {
+        role,
+        engine: value.engine,
+        target: value.target,
+        language: value.language,
+        voice: voicesByRole[bindingRole] ?? null,
+        speaker: speakersByRole[bindingRole] ?? null,
+        options: value.options?.[bindingRole] ?? {},
+        binding_details: aliases[role] ? { alias: aliases[role] } : {}
+      };
+    })
+  };
+}
+
+const demoReplacements = { ART: "art", "B-E": "B E" };
+
+function effectiveReplacements(replacements: Record<string, string>, derivePossessives: boolean): Record<string, string> {
+  const effective = { ...replacements };
+  if (derivePossessives) {
+    for (const [surface, spoken] of Object.entries(replacements)) {
+      effective[`${surface}'s`] = `${spoken}'s`;
+      effective[`${surface}’s`] = `${spoken}’s`;
+    }
+  }
+  return effective;
+}
+
+export function mockInspectSpeechReplacementProfile(path: string): SpeechReplacementProfile {
+  return {
+    path,
+    schema: "ssmdconvert-speech-profile",
+    version: 1,
+    derive_possessives: true,
+    replacements: { ...demoReplacements },
+    effective_replacements: effectiveReplacements(demoReplacements, true),
+    fingerprint: "mock-speech-profile",
+    valid: true
+  };
+}
+
+export function mockSaveSpeechReplacementProfile(
+  value: SpeechReplacementProfileSaveRequest
+): SpeechReplacementProfile {
+  return {
+    path: value.path,
+    schema: "ssmdconvert-speech-profile",
+    version: 1,
+    derive_possessives: value.derive_possessives,
+    replacements: { ...value.replacements },
+    effective_replacements: effectiveReplacements(value.replacements, value.derive_possessives),
+    fingerprint: "mock-speech-profile-saved",
+    valid: true
+  };
+}
+
+export function mockSpeechInventory(value: SpeechInventoryRequest): SpeechInventory {
+  const replacements = value.speech_profile ? { ...demoReplacements } : {};
+  return {
+    source: value.source,
+    chapters: ["all"],
+    profile: value.speech_profile ? {
+      path: value.speech_profile,
+      schema: "ssmdconvert-speech-profile",
+      version: 1,
+      derive_possessives: true,
+      replacements,
+      effective_replacements: effectiveReplacements(replacements, true),
+      fingerprint: "mock-speech-profile"
+    } : null,
+    candidates: [{
+      surface: "XYZ",
+      count: 2,
+      reasons: ["all-caps"],
+      section_ids: ["section-1"],
+      existing_spoken_forms: [],
+      profile_replacement: null,
+      profile_shadowed: false,
+      occurrences: [{
+        section_id: "section-1",
+        section_index: 0,
+        paragraph_index: 1,
+        context: "The XYZ station opens today.",
+        pos: "PROPN",
+        proper_noun: true,
+        lemma: "XYZ"
+      }]
+    }]
+  };
+}
+
+export function mockSpeakAudio(_value?: SpeechSynthesizeRequest): Blob {
+  return mockPreviewAudio();
 }

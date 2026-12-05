@@ -1,11 +1,17 @@
+mod audio;
 mod backend;
+mod clipboard;
 mod engines;
+mod hotkeys;
+mod instance;
+mod native;
 mod runtime;
+mod selection;
 
 use std::sync::Mutex;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use backend::{BackendInfo, BackendState};
 use engines::{
@@ -251,10 +257,127 @@ fn stop_backend(state: State<'_, Mutex<BackendState>>) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+fn native_capabilities(app: AppHandle) -> native::NativeCapabilities {
+    native::status(&app)
+}
+
+#[tauri::command]
+fn audio_devices() -> Result<Vec<audio::AudioDevice>, String> {
+    audio::AudioService::devices()
+}
+
+#[tauri::command]
+async fn play_audio(
+    audio_base64: String,
+    device_id: Option<String>,
+    service: State<'_, audio::AudioService>,
+) -> Result<(), String> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(audio_base64)
+        .map_err(|_| "Synthesized audio payload is invalid.".to_string())?;
+    let service = service.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || service.play_wav(bytes, device_id))
+        .await
+        .map_err(|_| "Audio playback task failed.".to_string())?
+}
+
+#[tauri::command]
+async fn play_test_tone(
+    device_id: Option<String>,
+    service: State<'_, audio::AudioService>,
+) -> Result<(), String> {
+    let service = service.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || service.test_tone(device_id))
+        .await
+        .map_err(|_| "Audio test tone failed.".to_string())?
+}
+
+#[tauri::command]
+fn stop_audio(service: State<'_, audio::AudioService>) -> Result<(), String> {
+    service.stop()
+}
+
+#[tauri::command]
+fn read_clipboard() -> Result<String, String> {
+    clipboard::read_text()
+}
+
+#[tauri::command]
+fn read_selection() -> Result<String, String> {
+    selection::capture_system()
+}
+
+#[tauri::command]
+fn configure_global_shortcuts(
+    app: AppHandle,
+    state: State<'_, Mutex<hotkeys::ShortcutBindings>>,
+    read_selection: String,
+    stop_speaking: String,
+) -> Result<(), String> {
+    let mut current = state
+        .lock()
+        .map_err(|_| "Shortcut state is unavailable.".to_string())?;
+    let requested = hotkeys::ShortcutBindings {
+        read_selection,
+        stop_speaking,
+    };
+    match hotkeys::configure_app(&app, &current, requested) {
+        Ok(bindings) => {
+            *current = bindings;
+            native::set_shortcut_error(&app, None);
+            Ok(())
+        }
+        Err(error) => {
+            native::set_shortcut_error(&app, Some(error.clone()));
+            Err(error)
+        }
+    }
+}
+
+#[tauri::command]
+fn autostart_enabled(app: AppHandle) -> Result<bool, String> {
+    use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
+    app.autolaunch()
+        .is_enabled()
+        .map_err(|_| "Autostart status is unavailable.".to_string())
+}
+
+#[tauri::command]
+fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
+    use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
+    let manager = app.autolaunch();
+    if enabled {
+        manager.enable()
+    } else {
+        manager.disable()
+    }
+    .map_err(|_| "Unable to update autostart.".to_string())
+}
+
 fn setup_tray(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let read_selection = MenuItem::with_id(
+        app,
+        "read-selection",
+        "Read Selection",
+        selection::available(),
+        None::<&str>,
+    )?;
+    let read_clipboard = MenuItem::with_id(
+        app,
+        "read-clipboard",
+        "Read Clipboard",
+        clipboard::available(),
+        None::<&str>,
+    )?;
+    let stop = MenuItem::with_id(app, "stop-speaking", "Stop Speaking", true, None::<&str>)?;
     let show = MenuItem::with_id(app, "show", "Show TTSForge", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &quit])?;
+    let menu = Menu::with_items(
+        app,
+        &[&read_selection, &read_clipboard, &stop, &show, &quit],
+    )?;
     let icon = app.default_window_icon().cloned().ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::NotFound,
@@ -264,27 +387,56 @@ fn setup_tray(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let tray = TrayIconBuilder::new()
         .icon(icon)
         .menu(&menu)
-        .tooltip("TTSForge Local Audiobook Builder")
-        .on_menu_event(|app, event| {
-            let Some(window) = app.get_webview_window("main") else {
-                return;
-            };
-            match event.id().as_ref() {
-                "show" => {
+        .tooltip("TTSForge Local Speech Studio")
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "read-selection" => native::dispatch_action(app, "read-selection"),
+            "read-clipboard" => native::dispatch_action(app, "read-clipboard"),
+            "stop-speaking" => native::dispatch_action(app, "stop-speaking"),
+            "show" => {
+                if let Some(window) = app.get_webview_window("main") {
                     let _ = window.show();
                     let _ = window.set_focus();
                 }
-                "quit" => {
+            }
+            "quit" => {
+                if let Some(window) = app.get_webview_window("main") {
                     let _ = window.show();
                     let _ = window.set_focus();
                     let _ = window.close();
                 }
-                _ => {}
             }
+            _ => {}
         })
         .build(app)?;
     let _ = app.manage(tray);
     Ok(())
+}
+fn initialize_native(app: &mut tauri::App) {
+    let bindings = hotkeys::ShortcutBindings::default();
+    let error = hotkeys::register_initial(app.handle(), &bindings).err();
+    if let Some(message) = &error {
+        eprintln!("Global shortcuts unavailable: {message}");
+    }
+    native::set_shortcut_error(app.handle(), error);
+    if std::env::args().any(|argument| argument == "--autostart") {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.hide();
+        }
+    }
+}
+
+fn show_instance_command(app: &AppHandle, args: Vec<String>, _working_directory: String) {
+    if args.iter().any(|argument| argument == "--autostart") {
+        return;
+    }
+    let command = instance::OpenCommand::parse_args(&args).unwrap_or(instance::OpenCommand::Show);
+    if command != instance::OpenCommand::Show {
+        let _ = app.emit("ttsforge://open-command", command.as_str());
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
 }
 
 #[cfg(test)]
@@ -303,10 +455,29 @@ pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .arg("--autostart")
+                .build(),
+        )
+        .plugin(tauri_plugin_single_instance::init(show_instance_command))
         .plugin(tauri_plugin_dialog::init())
         .manage(Mutex::new(BackendState::default()))
         .manage(RuntimeMutationGate::default())
-        .setup(setup_tray)
+        .manage(audio::AudioService::default())
+        .manage(Mutex::new(hotkeys::ShortcutBindings::default()))
+        .manage(Mutex::new(native::NativeErrors::default()))
+        .setup(|app| {
+            if let Err(error) = setup_tray(app) {
+                native::set_tray_error(app.handle(), Some(error.to_string()));
+                eprintln!("Tray unavailable: {error}");
+            } else {
+                native::set_tray_error(app.handle(), None);
+            }
+            initialize_native(app);
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             runtime_status,
             engine_status,
@@ -318,13 +489,24 @@ pub fn run() {
             remove_engine,
             backend_status,
             start_backend,
-            stop_backend
+            stop_backend,
+            native_capabilities,
+            audio_devices,
+            play_audio,
+            play_test_tone,
+            stop_audio,
+            read_clipboard,
+            read_selection,
+            configure_global_shortcuts,
+            autostart_enabled,
+            set_autostart_enabled,
         ])
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 if let Ok(mut state) = window.state::<Mutex<BackendState>>().lock() {
                     state.stop();
                 }
+                let _ = window.state::<audio::AudioService>().stop();
             }
         })
         .build(tauri::generate_context!())
@@ -339,6 +521,9 @@ pub fn run() {
                 if let Ok(mut state) = state.lock() {
                     state.stop();
                 }
+            }
+            if let Some(audio) = app.try_state::<audio::AudioService>() {
+                let _ = audio.stop();
             }
         }
     });

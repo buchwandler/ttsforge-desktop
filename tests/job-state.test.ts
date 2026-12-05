@@ -28,10 +28,12 @@ function summary(id: string, state: JobSummary["state"]): JobSummary {
     started_at: null,
     finished_at: null,
     project: null,
+    workspace: null,
     output: null,
     narration_id: null,
     retry_of: null,
-    event_sequence: 0
+    event_sequence: 0,
+    kind: "audiobook",
   };
 }
 

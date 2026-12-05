@@ -1,8 +1,9 @@
-schema = 2
+schema = 3
 python = "3.13"
-ttsforge_version = "0.5.2"
-ttsforge_extra = "studio"
+ttsforge_version = "0.5.3"
+ttsforge_extra = "desktop"
+readio_min_version = "0.6.9"
 static_ffmpeg_version = "3.0"
 uv_version = "0.13.7"
 api_version = 1
-openapi_sha256 = "cdddbcd3d062d1d7bfc6e7b7f817087f1f756ba6c7f6cf020d2bd92d933e536d"
+openapi_sha256 = "d0375712314a66667eb9d9fc0a74596ce9ee966cb7b9ab018f489fc30a834563"

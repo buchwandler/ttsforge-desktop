@@ -47,6 +47,8 @@
   function describeEvent(item: JobEvent): string {
     if (item.event.type === "job.state") return `Job ${item.event.state}`;
     if (item.event.type === "job.prepared") return `Prepared ${item.event.project}, output ${item.event.output}`;
+    if (item.event.type === "job.error") return `Job failed: ${item.event.error.message}`;
+    if (item.event.type === "job.result") return `Job completed: ${item.event.result.output}`;
     const event = item.event.event;
     return event.message || `${event.stage} · ${event.kind}`;
   }
@@ -59,7 +61,7 @@
 <section class="card progress-card" aria-labelledby="progress-title">
   <div class="card-title-row">
     <div>
-      <p class="eyebrow">Audiobook workflow</p>
+      <p class="eyebrow">{job?.kind === "document" ? "Document workflow" : "Audiobook workflow"}</p>
       <h2 id="progress-title">{job ? (cancelling ? "Cancelling…" : job.state) : "Idle"}</h2>
     </div>
     {#if job}
@@ -83,7 +85,11 @@
 
     <dl class="facts progress-facts">
       <div><dt>Stage</dt><dd>{job.progress?.stage || "Preparing"}</dd></div>
-      <div><dt>Chapter</dt><dd>{chapter()}</dd></div>
+      {#if job.kind === "document"}
+        <div><dt>Workspace</dt><dd>{job.workspace || "Temporary"}</dd></div>
+      {:else}
+        <div><dt>Chapter</dt><dd>{chapter()}</dd></div>
+      {/if}
       <div><dt>Elapsed</dt><dd>{elapsed()}</dd></div>
       <div>
         <dt>Units</dt>
@@ -122,7 +128,7 @@
 
     {#if job.result || job.output}
       <div class="result-box">
-        <strong>Audiobook created</strong>
+        <strong>{job.kind === "document" ? "Document rendered" : "Audiobook created"}</strong>
         <span>{job.result?.output || job.output}</span>
         <button class="secondary" disabled={actionBusy} onclick={onCopyOutput}>Copy output path</button>
         <button class="secondary" disabled={actionBusy || !canOpenOutput || !(job.result?.output || job.output)} onclick={() => onOpenOutput(job.result?.output || job.output || "")}>Open output</button>
@@ -157,7 +163,7 @@
       {/if}
     </div>
   {:else}
-    <p class="muted">Select a job or configure an audiobook. Persistent jobs will appear here.</p>
+    <p class="muted">Select a job or configure a workflow. Persistent jobs will appear here.</p>
   {/if}
 </section>
 

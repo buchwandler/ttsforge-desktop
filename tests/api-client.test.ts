@@ -4,16 +4,27 @@ import {
   ApiVersionMismatchError,
   cancelJob,
   configureBackend,
+  createDocumentJob,
+  createDocumentVoiceProfile,
   createPreview,
   createResourceOperation,
+  createVoiceProfile,
+  getDocumentVoiceRequirements,
   getEngineModelStatus,
   getJobEvents,
   getResourceOperation,
-  listEngineModels,
-  listJobs,
-  retryJob,
   getHealth,
   getSystem,
+  inspectDocument,
+  inspectSpeechInventory,
+  inspectSpeechReplacementProfile,
+  inspectVoiceProfile,
+  listEngineModels,
+  listJobs,
+  preflightDocument,
+  retryJob,
+  saveSpeechReplacementProfile,
+  synthesizeSpeech,
   TtsForgeApiError
 } from "../src/lib/api";
 import type { EngineModelResource, ResourceOperation } from "../src/lib/api";
@@ -257,6 +268,94 @@ describe("TTSForge API client", () => {
       engine: "kokoro",
       target: "en-us-medium",
       force: false
+    });
+  });
+  it("uses typed document and speech operations from the synced API contract", async () => {
+    configureBackend(backend);
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/api/v1/speech/synthesize") {
+        return new Response(new Uint8Array([4, 5]), {
+          status: 200,
+          headers: { "Content-Type": "audio/wav" }
+        });
+      }
+      if (path === "/api/v1/document-jobs") {
+        return jsonResponse({ id: "job-document", state: "queued" }, 202);
+      }
+      if (path === "/api/v1/jobs/job-document") {
+        return jsonResponse({ id: "job-document", state: "queued", kind: "document" });
+      }
+      return jsonResponse({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await inspectDocument("/source.pdf");
+    await getDocumentVoiceRequirements("/source.pdf");
+    await preflightDocument({ source: "/source.pdf", profile: "/voice.json", replace_output: false });
+    await inspectVoiceProfile("/voice.json");
+    await createVoiceProfile({
+      engine: "kokoro",
+      target: "en-us-medium",
+      language: "en-US",
+      output: "/voice.json",
+      role: "narrator",
+      offline: false,
+      refresh: false,
+      replace: false
+    });
+    await createDocumentVoiceProfile({
+      source: "/source.pdf",
+      output: "/cast.json",
+      engine: "kokoro",
+      target: "en-us-medium",
+      language: "en-US",
+      offline: false,
+      refresh: false,
+      replace: false
+    });
+    await inspectSpeechReplacementProfile("/speech.json");
+    await saveSpeechReplacementProfile({
+      path: "/speech.json",
+      derive_possessives: true,
+      replacements: { ART: "art" },
+      replace: false
+    });
+    await inspectSpeechInventory({
+      source: "/source.pdf",
+      chapters: "all",
+      spacy: "off",
+      include_existing: true,
+      max_contexts: 2
+    });
+    const audio = await synthesizeSpeech({ text: "sample", offline: false, refresh: false });
+    const job = await createDocumentJob({
+      request: { source: "/source.pdf", profile: "/voice.json", replace_output: false }
+    });
+
+    expect(audio).toBeInstanceOf(Blob);
+    expect(job).toMatchObject({ id: "job-document", kind: "document" });
+    expect(fetchMock.mock.calls.map(([input, init]) => [
+      new URL(String(input)).pathname,
+      init?.method
+    ])).toEqual([
+      ["/api/v1/documents/inspect", "POST"],
+      ["/api/v1/documents/voice-requirements", "POST"],
+      ["/api/v1/documents/preflight", "POST"],
+      ["/api/v1/profiles/voice/inspect", "POST"],
+      ["/api/v1/profiles/voice", "POST"],
+      ["/api/v1/profiles/voice/document", "POST"],
+      ["/api/v1/profiles/speech/inspect", "POST"],
+      ["/api/v1/profiles/speech", "PUT"],
+      ["/api/v1/profiles/speech/inventory", "POST"],
+      ["/api/v1/speech/synthesize", "POST"],
+      ["/api/v1/document-jobs", "POST"],
+      ["/api/v1/jobs/job-document", "GET"]
+    ]);
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({ path: "/source.pdf" });
+    expect(new Headers(fetchMock.mock.calls[9][1]?.headers).get("Accept")).toBe("audio/wav");
+    expect(JSON.parse(String(fetchMock.mock.calls[10][1]?.body))).toEqual({
+      request: { source: "/source.pdf", profile: "/voice.json", replace_output: false }
     });
   });
 });

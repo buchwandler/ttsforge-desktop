@@ -1,8 +1,10 @@
 <script lang="ts">
   import type { BackendInfo } from "../lib/types";
   import type { RuntimeResponse, SystemResponse } from "../lib/api";
+  import type { NativeCapabilities } from "../lib/native";
 
   export let backend: BackendInfo | null = null;
+  export let native: NativeCapabilities | null = null;
   export let system: SystemResponse | null = null;
   export let runtime: RuntimeResponse | null = null;
   export let onRefresh: () => void;
@@ -15,7 +17,7 @@
       <p class="eyebrow">Local backend</p>
       <h2 id="diagnostics-title">Diagnostics</h2>
     </div>
-    <button class="secondary" type="button" disabled={!backend || busy} onclick={onRefresh}>
+    <button class="secondary" type="button" disabled={busy} onclick={onRefresh}>
       {busy ? "Checking…" : "Refresh diagnostics"}
     </button>
   </div>
@@ -49,6 +51,19 @@
     {/if}
   {:else}
     <p class="muted">Start the local backend to inspect runtime diagnostics.</p>
+  {/if}
+  {#if native}
+    <h3>Desktop integrations</h3>
+    <dl class="facts">
+      <div><dt>Audio playback</dt><dd>{native.audioPlayback ? "Available" : native.audioError || "Unavailable"}</dd></div>
+      <div><dt>Output devices</dt><dd>{native.outputDeviceSelection ? "Available" : "Unavailable"}</dd></div>
+      <div><dt>Clipboard</dt><dd>{native.clipboardRead ? "Available" : native.clipboardError || "Unavailable"}</dd></div>
+      <div><dt>Selection capture</dt><dd>{native.selectionCapture ? `${native.selectionBackend} available` : native.selectionError || "Unavailable"}</dd></div>
+      <div><dt>Global shortcuts</dt><dd>{native.globalShortcuts ? "Available" : native.globalShortcutError || "Unavailable"}</dd></div>
+      <div><dt>Autostart</dt><dd>{native.autostart ? "Available" : native.autostartError || "Unavailable"}</dd></div>
+      <div><dt>Tray</dt><dd>{native.tray ? "Available" : native.trayError || "Unavailable"}</dd></div>
+      <div><dt>Single instance</dt><dd>{native.singleInstance ? "Available" : native.singleInstanceError || "Unavailable"}</dd></div>
+    </dl>
   {/if}
 </section>
 
