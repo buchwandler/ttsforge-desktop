@@ -456,6 +456,7 @@ pub async fn run_uv(
         .env("UV_PYTHON_INSTALL_DIR", python_dir.as_os_str())
         .env("UV_CACHE_DIR", cache_dir.as_os_str())
         .env("UV_PYTHON_PREFERENCE", "only-managed")
+        .env("UV_PYTHON_DOWNLOADS", "manual")
         .output()
         .await
     {
