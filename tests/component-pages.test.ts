@@ -9,6 +9,11 @@ import CastBuilder from "../src/components/CastBuilder.svelte";
 import ProfilesPage from "../src/components/ProfilesPage.svelte";
 import SpeechReplacementsPanel from "../src/components/SpeechReplacementsPanel.svelte";
 import DocumentsPage from "../src/components/DocumentsPage.svelte";
+import DiagnosticsPage from "../src/components/DiagnosticsPage.svelte";
+import VoiceSelector from "../src/components/VoiceSelector.svelte";
+import SpacyRecoveryPanel from "../src/components/SpacyRecoveryPanel.svelte";
+import { mockDesktopRuntimeStatus } from "../src/lib/mock";
+import type { RuntimeResponse } from "../src/lib/api";
 import JobHistory from "../src/components/JobHistory.svelte";
 import ProgressPanel from "../src/components/ProgressPanel.svelte";
 import { mockCreateDocumentJob } from "../src/lib/mock";
@@ -23,6 +28,112 @@ describe("product surface components", () => {
     expect(body).toContain("Runtime &amp; models");
   });
 
+
+  it("shows managed and operational audio tools and persistent log metadata when backend is stopped", () => {
+    const { body } = render(DiagnosticsPage, {
+      props: {
+        backend: null,
+        native: null,
+        system: null,
+        managedRuntime: mockDesktopRuntimeStatus(),
+        runtime: {
+          ready: false,
+          problems: [{ code: "ffmpeg_missing", message: "FFmpeg unavailable on backend PATH" }],
+          audio: {
+            audioexport: { available: true, version: "0.1.8" },
+            ffmpeg: { available: false, path: null },
+            ffprobe: { available: true, path: "/managed/tools/ffprobe" }
+          }
+        } as RuntimeResponse,
+        logs: {
+          directory: "/app-data/logs",
+          runtimeLog: "/app-data/logs/runtime.log",
+          runtimeLogExists: true,
+          runtimeLogBytes: 120,
+          backendLog: "/app-data/server/logs/backend.log",
+          backendLogExists: false,
+          backendLogBytes: null
+        },
+        busy: false,
+        onRefresh: vi.fn(),
+        onOpenLogsFolder: vi.fn()
+      }
+    });
+
+    expect(body).toContain("Managed runtime");
+    expect(body).toContain("FFprobe");
+    expect(body).toContain("Operational audio runtime");
+    expect(body).toContain("/managed/tools/ffprobe");
+    expect(body).toContain("Managed FFmpeg is installed, but the backend cannot resolve it on PATH.");
+    expect(body).toContain("/app-data/logs/runtime.log");
+    expect(body).toContain("Open logs folder");
+  });
+
+
+  it("shows stable voice IDs and keeps unavailable choices disabled", () => {
+    const { body } = render(VoiceSelector, {
+      props: {
+        enabled: true,
+        engine: "kokoro",
+        target: "v1",
+        voice: "af_heart",
+        engines: [],
+        targets: [],
+        voices: [
+          {
+            id: "af_heart",
+            language: "en",
+            locale: "en-US",
+            language_label: "English",
+            gender: "female",
+            default: true,
+            runtime_available: true
+          },
+          {
+            id: "af_sky",
+            language: "en",
+            locale: "en-US",
+            language_label: "English",
+            gender: "unknown",
+            default: false,
+            runtime_available: false
+          }
+        ],
+        onEngine: vi.fn(),
+        onTarget: vi.fn(),
+        onVoice: vi.fn(),
+        onPreviewVoice: vi.fn()
+      }
+    });
+
+    expect(body).toContain("af_heart · English · female · default");
+    expect(body).toContain('option value="af_heart"');
+    expect(body).toMatch(/option value="af_sky"[^>]*disabled/);
+  });
+
+
+  it("shows the explicit language-model action, progress, and installation failure", () => {
+    const renderPanel = (busy: boolean, installError = "") => render(SpacyRecoveryPanel, {
+      props: {
+        language: "en-US",
+        model: "en_core_web_sm",
+        busy,
+        retryAvailable: true,
+        installError,
+        onInstall: vi.fn()
+      }
+    });
+
+    const available = renderPanel(false);
+    expect(available.body).toContain("The local language model");
+    expect(available.body).toContain("Install required language model");
+
+    const pending = renderPanel(true, "Model download failed.");
+    expect(pending.body).toContain("Installing required language model…");
+    expect(pending.body).toContain("Model download failed.");
+    expect(pending.body).toContain('role="alert"');
+    expect(pending.body).toMatch(/button[^>]*disabled/);
+  });
   it("announces library loading and exposes project refresh controls", () => {
     const { body } = render(LibraryPage, {
       props: {

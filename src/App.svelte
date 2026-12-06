@@ -102,7 +102,13 @@
   import type { AppPage } from "./lib/navigation";
   import { createLibraryStore } from "./lib/library/store";
   import { readSettings, writeSettings, type StudioSettings } from "./lib/settings";
-  import { configureGlobalShortcuts, nativeCapabilities, type NativeCapabilities } from "./lib/native";
+  import {
+    configureGlobalShortcuts,
+    diagnosticLogInfo,
+    nativeCapabilities,
+    type DiagnosticLogInfo,
+    type NativeCapabilities
+  } from "./lib/native";
 
   let runtime: RuntimeStatus | null = null;
   let runtimeBusy = false;
@@ -154,6 +160,7 @@
   let closeRequestUnlisten: (() => void) | null = null;
   let settings: StudioSettings = readSettings();
   let nativeDiagnostics: NativeCapabilities | null = null;
+  let diagnosticLogs: DiagnosticLogInfo | null = null;
   const libraryStore = createLibraryStore();
   const libraryState = libraryStore.state;
   let systemInfo: SystemResponse | null = null;
@@ -1007,7 +1014,9 @@
     await run(async () => {
       diagnosticsBusy = true;
       try {
-        nativeDiagnostics = await nativeCapabilities();
+        const [nativeStatus, logInfo] = await Promise.all([nativeCapabilities(), diagnosticLogInfo()]);
+        nativeDiagnostics = nativeStatus;
+        diagnosticLogs = logInfo;
         if (backendReady) {
           const [system, runtimeDetails] = await Promise.all([getSystem(), getSystemRuntime()]);
           systemInfo = system;
@@ -1017,6 +1026,10 @@
         diagnosticsBusy = false;
       }
     });
+  }
+
+  async function openDiagnosticLogs(directory: string) {
+    await run(() => openPath(directory));
   }
 
   function navigate(page: AppPage) {
@@ -1070,14 +1083,8 @@
 
   {#if currentPage === "audiobooks"}
     <AudiobooksPage
-      runtime={runtime}
-      backendRuntime={backendRuntime}
-      runtimeBusy={runtimeBusy}
       backendReady={backendReady}
-      locked={hasActiveJob}
       nativeFileActions={inTauri()}
-      onInstallRuntime={installManagedRuntime}
-      onStartBackend={connectBackend}
       {inspection}
       sourceBusy={sourceBusy}
       workflowBusy={workflowBusy}
@@ -1202,9 +1209,12 @@
       backend={backendConnection}
       native={nativeDiagnostics}
       system={systemInfo}
+      managedRuntime={runtime}
       runtime={backendRuntime}
+      logs={diagnosticLogs}
       busy={diagnosticsBusy}
       onRefresh={refreshDiagnostics}
+      onOpenLogsFolder={openDiagnosticLogs}
     />
   {:else if currentPage === "runtime"}
     <RuntimeModelsPage

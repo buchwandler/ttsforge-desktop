@@ -258,6 +258,21 @@ select {
   background: #0f141d;
 }
 
+
+select {
+  color-scheme: dark;
+}
+
+select option {
+  color: #eef1f7;
+  background-color: #0f141d;
+}
+
+select option:disabled {
+  color: #9aa4b8;
+  background-color: #171e2a;
+}
+
 input:focus,
 select:focus {
   border-color: #7181a5;

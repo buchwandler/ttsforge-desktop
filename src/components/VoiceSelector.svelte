@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { EngineChoice, TargetChoice, VoiceChoice } from "../lib/types";
+  import { voiceLabel } from "../lib/speak/voice-label";
 
   export let enabled = false;
   export let engine = "";
@@ -54,7 +55,7 @@
       <option value="">Default voice</option>
       {#each voices as item (item.id)}
         <option value={item.id} disabled={!item.runtime_available}>
-          {item.language_label || item.locale || item.language || item.id}{item.default ? " · default" : ""}
+          {voiceLabel(item)}
         </option>
       {/each}
     </select>

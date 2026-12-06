@@ -5,8 +5,11 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_shell::ShellExt;
+
+use crate::logging::{self, SharedLog};
 
 #[derive(serde::Deserialize)]
 struct RuntimeManifest {
@@ -197,6 +200,17 @@ pub fn server_state_root(app: &AppHandle) -> Result<PathBuf, String> {
         .app_data_dir()
         .map_err(|error| format!("Cannot resolve application data directory: {error}"))?
         .join("server"))
+}
+
+pub(crate) fn open_runtime_log(app: &AppHandle) -> Result<SharedLog, String> {
+    let app_data = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("Cannot resolve application data directory: {error}"))?;
+    let path = logging::runtime_log_path(&app_data);
+    let log = logging::RotatingLog::open(path)
+        .map_err(|error| format!("Cannot open runtime diagnostic log: {error}"))?;
+    Ok(Arc::new(Mutex::new(log)))
 }
 
 fn venv_python_for_platform(root: &Path, windows: bool) -> PathBuf {
@@ -420,57 +434,140 @@ pub fn remove(app: &AppHandle) -> Result<RuntimeStatus, String> {
     Ok(status(app))
 }
 
-pub async fn run_uv(app: &AppHandle, root: &Path, args: Vec<String>) -> Result<(), String> {
+pub async fn run_uv(
+    app: &AppHandle,
+    root: &Path,
+    stage: &str,
+    args: Vec<String>,
+    log: &SharedLog,
+) -> Result<(), String> {
+    logging::write_event(log, stage, "started", "command=uv")?;
+    let command = app.shell().sidecar("uv").map_err(|error| {
+        let message = format!(
+            "Bundled uv sidecar is unavailable: {error}. Run scripts/fetch-uv.py before building."
+        );
+        let _ = logging::write_event(log, stage, "failure", &message);
+        message
+    })?;
     let python_dir = root.join("python");
     let cache_dir = root.join("uv-cache");
-
-    let output = app
-        .shell()
-        .sidecar("uv")
-        .map_err(|error| {
-            format!(
-                "Bundled uv sidecar is unavailable: {error}. Run scripts/fetch-uv.py before building."
-            )
-        })?
+    let output = match command
         .args(args)
         .env("UV_PYTHON_INSTALL_DIR", python_dir.as_os_str())
         .env("UV_CACHE_DIR", cache_dir.as_os_str())
         .env("UV_PYTHON_PREFERENCE", "only-managed")
         .output()
         .await
-        .map_err(|error| format!("Failed to execute uv: {error}"))?;
-
+    {
+        Ok(output) => output,
+        Err(error) => {
+            let message = format!("Failed to execute uv: {error}");
+            let _ = logging::write_event(log, stage, "failure", &message);
+            return Err(message);
+        }
+    };
+    logging::write_process_output(log, stage, "stdout", &output.stdout)?;
+    logging::write_process_output(log, stage, "stderr", &output.stderr)?;
+    let exit_status = output
+        .status
+        .code()
+        .map_or_else(|| "terminated".to_string(), |code| code.to_string());
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        logging::write_event(log, stage, "failure", &format!("exit_status={exit_status}"))?;
+        let stderr = logging::bounded_output(&output.stderr);
         return Err(format!("uv failed: {}", stderr.trim()));
     }
-
+    logging::write_event(log, stage, "success", &format!("exit_status={exit_status}"))?;
     Ok(())
 }
 
 const STATIC_FFMPEG_FETCH_SCRIPT: &str =
     "from static_ffmpeg import run; import json; print(json.dumps(run.get_or_fetch_platform_executables_else_raise()))";
 
-fn install_media_tools(root: &Path, python: &Path) -> Result<(), String> {
-    let output = Command::new(python)
+fn install_media_tools(root: &Path, python: &Path, log: &SharedLog) -> Result<(), String> {
+    logging::write_event(log, "ffmpeg_fetch", "started", "command=static_ffmpeg")?;
+    let output = match Command::new(python)
         .args(["-c", STATIC_FFMPEG_FETCH_SCRIPT])
         .output()
-        .map_err(|error| format!("Cannot provision FFmpeg and FFprobe: {error}"))?;
+    {
+        Ok(output) => output,
+        Err(error) => {
+            let message = format!("Cannot provision FFmpeg and FFprobe: {error}");
+            let _ = logging::write_event(log, "ffmpeg_fetch", "failure", &message);
+            return Err(message);
+        }
+    };
+    logging::write_process_output(log, "ffmpeg_fetch", "stdout", &output.stdout)?;
+    logging::write_process_output(log, "ffmpeg_fetch", "stderr", &output.stderr)?;
+    let exit_status = output
+        .status
+        .code()
+        .map_or_else(|| "terminated".to_string(), |code| code.to_string());
     if !output.status.success() {
+        logging::write_event(
+            log,
+            "ffmpeg_fetch",
+            "failure",
+            &format!("exit_status={exit_status}"),
+        )?;
         return Err(format!(
             "FFmpeg provisioning failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
+            logging::bounded_output(&output.stderr).trim()
         ));
     }
-    let paths: Vec<PathBuf> = String::from_utf8_lossy(&output.stdout)
+    logging::write_event(
+        log,
+        "ffmpeg_fetch",
+        "success",
+        &format!("exit_status={exit_status}"),
+    )?;
+
+    logging::write_event(
+        log,
+        "ffmpeg_path_parse",
+        "started",
+        "parsing executable paths",
+    )?;
+    let paths: Vec<PathBuf> = match String::from_utf8_lossy(&output.stdout)
         .lines()
         .find_map(|line| serde_json::from_str(line).ok())
-        .ok_or_else(|| "FFmpeg provisioning returned no executable paths.".to_string())?;
+    {
+        Some(paths) => paths,
+        None => {
+            logging::write_event(
+                log,
+                "ffmpeg_path_parse",
+                "failure",
+                "no_executable_paths_returned",
+            )?;
+            return Err("FFmpeg provisioning returned no executable paths.".into());
+        }
+    };
     if paths.len() != 2 {
+        logging::write_event(
+            log,
+            "ffmpeg_path_parse",
+            "failure",
+            &format!("returned_paths={}", paths.len()),
+        )?;
         return Err("FFmpeg provisioning did not return both executables.".into());
     }
+    logging::write_event(
+        log,
+        "ffmpeg_path_parse",
+        "success",
+        "returned_executable_paths=2",
+    )?;
 
-    copy_media_tools(root, &paths)
+    logging::write_event(log, "ffmpeg_copy", "started", "copying managed executables")?;
+    match copy_media_tools(root, &paths) {
+        Ok(()) => logging::write_event(log, "ffmpeg_copy", "success", "copied_and_verified=2")?,
+        Err(error) => {
+            logging::write_event(log, "ffmpeg_copy", "failure", &error)?;
+            return Err(error);
+        }
+    }
+    Ok(())
 }
 
 fn copy_media_tools(root: &Path, paths: &[PathBuf]) -> Result<(), String> {
@@ -495,17 +592,34 @@ fn copy_media_tools(root: &Path, paths: &[PathBuf]) -> Result<(), String> {
 pub async fn install(app: &AppHandle) -> Result<RuntimeStatus, String> {
     let manifest = runtime_manifest();
     let root = runtime_root(app)?;
-    fs::create_dir_all(&root).map_err(|error| {
-        format!(
+    let log = open_runtime_log(app)?;
+    logging::write_event(
+        &log,
+        "runtime_root_creation",
+        "started",
+        &format!("runtime_dir={}", root.display()),
+    )?;
+    if let Err(error) = fs::create_dir_all(&root) {
+        let message = format!(
             "Cannot create runtime directory {}: {error}",
             root.display()
-        )
-    })?;
+        );
+        logging::write_event(&log, "runtime_root_creation", "failure", &message)?;
+        return Err(message);
+    }
+    logging::write_event(
+        &log,
+        "runtime_root_creation",
+        "success",
+        "directory_ready=true",
+    )?;
 
     run_uv(
         app,
         &root,
+        "uv_python_install",
         vec!["python".into(), "install".into(), manifest.python.clone()],
+        &log,
     )
     .await?;
 
@@ -513,12 +627,14 @@ pub async fn install(app: &AppHandle) -> Result<RuntimeStatus, String> {
     run_uv(
         app,
         &root,
+        "uv_venv",
         vec![
             "venv".into(),
             venv.display().to_string(),
             "--python".into(),
             manifest.python.clone(),
         ],
+        &log,
     )
     .await?;
 
@@ -526,6 +642,7 @@ pub async fn install(app: &AppHandle) -> Result<RuntimeStatus, String> {
     run_uv(
         app,
         &root,
+        "uv_ttsforge_install",
         vec![
             "pip".into(),
             "install".into(),
@@ -533,12 +650,14 @@ pub async fn install(app: &AppHandle) -> Result<RuntimeStatus, String> {
             python.display().to_string(),
             manifest.ttsforge_requirement(),
         ],
+        &log,
     )
     .await?;
 
     run_uv(
         app,
         &root,
+        "uv_static_ffmpeg_install",
         vec![
             "pip".into(),
             "install".into(),
@@ -546,13 +665,31 @@ pub async fn install(app: &AppHandle) -> Result<RuntimeStatus, String> {
             python.display().to_string(),
             format!("static-ffmpeg=={}", manifest.static_ffmpeg_version),
         ],
+        &log,
     )
     .await?;
-    install_media_tools(&root, &python)?;
+    install_media_tools(&root, &python, &log)?;
+
+    logging::write_event(
+        &log,
+        "runtime_verification",
+        "started",
+        "checking managed runtime",
+    )?;
     let result = status(app);
     if !result.installed {
+        logging::write_event(&log, "runtime_verification", "failure", &result.message)?;
         return Err("Runtime provisioning finished, but TTSForge could not be verified.".into());
     }
+    logging::write_event(
+        &log,
+        "runtime_verification",
+        "success",
+        &format!(
+            "ffmpeg_available={} ffprobe_available={}",
+            result.ffmpeg_available, result.ffprobe_available
+        ),
+    )?;
     Ok(result)
 }
 

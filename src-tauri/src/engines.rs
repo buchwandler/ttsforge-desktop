@@ -346,7 +346,8 @@ pub async fn mutate(app: &AppHandle, engine_id: &str, action: EngineAction) -> R
         EngineAction::Remove => Vec::new(),
     };
     if !args.is_empty() {
-        runtime::run_uv(app, &root, args).await?;
+        let log = runtime::open_runtime_log(app)?;
+        runtime::run_uv(app, &root, "engine_package_mutation", args, &log).await?;
     }
 
     let after = probe_packages(&python, &registry)?;

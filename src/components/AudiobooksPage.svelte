@@ -1,5 +1,4 @@
 <script lang="ts">
-  import type { RuntimeResponse } from "../lib/api";
   import type {
     BookInspection,
     EngineChoice,
@@ -9,29 +8,20 @@
     JobStatus,
     JobSummary,
     JsonValue,
-    RuntimeStatus,
     SpacyModel,
     SpeechProfileChoice,
     TargetChoice,
     VoiceChoice
   } from "../lib/types";
   import type { ConversionReview } from "../lib/setup/conversion-workflow";
-  import RuntimeCard from "./RuntimeCard.svelte";
   import BookPanel from "./BookPanel.svelte";
   import SetupPanel from "./SetupPanel.svelte";
   import PreflightReview from "./PreflightReview.svelte";
   import JobHistory from "./JobHistory.svelte";
   import ProgressPanel from "./ProgressPanel.svelte";
 
-  export let runtime: RuntimeStatus | null = null;
-  export let backendRuntime: RuntimeResponse | null = null;
-  export let runtimeBusy = false;
   export let backendReady = false;
-  export let locked = false;
   export let nativeFileActions = false;
-  export let onInstallRuntime: () => void;
-  export let onStartBackend: () => void;
-
   export let inspection: BookInspection | null = null;
   export let sourceBusy = false;
   export let workflowBusy = false;
@@ -101,17 +91,6 @@
 </script>
 
 <main class="dashboard">
-  <RuntimeCard
-    status={runtime}
-    {backendRuntime}
-    busy={runtimeBusy}
-    locked={locked}
-    canRepair={false}
-    canInstall={nativeFileActions}
-    {backendReady}
-    onInstall={onInstallRuntime}
-    onStart={onStartBackend}
-  />
 
   <BookPanel
     {inspection}

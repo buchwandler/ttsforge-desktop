@@ -1,10 +1,12 @@
+use crate::logging::{log_line, RotatingLog};
+use crate::runtime;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::env;
-use std::fs::{self, File, OpenOptions};
+use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -12,10 +14,6 @@ use std::time::{Duration, Instant};
 use tauri::AppHandle;
 use uuid::Uuid;
 
-use crate::runtime;
-
-const LOG_LIMIT: u64 = 5 * 1024 * 1024;
-const LOG_RETENTION: usize = 4;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -36,82 +34,6 @@ struct ReadyRecord {
     host: String,
     port: u16,
     api_version: u32,
-}
-
-struct RotatingLog {
-    path: PathBuf,
-    file: Option<File>,
-}
-
-impl RotatingLog {
-    fn open(path: PathBuf) -> std::io::Result<Self> {
-        let file = OpenOptions::new().create(true).append(true).open(&path)?;
-        Ok(Self {
-            path,
-            file: Some(file),
-        })
-    }
-
-    fn write_line(&mut self, line: &str) -> std::io::Result<()> {
-        let mut bytes = format!("{line}\n").into_bytes();
-        if bytes.len() > LOG_LIMIT as usize {
-            bytes.truncate(LOG_LIMIT as usize - 1);
-            bytes.push(b'\n');
-        }
-        let size = fs::metadata(&self.path)
-            .map(|metadata| metadata.len())
-            .unwrap_or(0);
-        if size > 0 && size + bytes.len() as u64 > LOG_LIMIT {
-            self.rotate()?;
-        }
-        self.file
-            .as_mut()
-            .expect("log file is open")
-            .write_all(&bytes)
-    }
-
-    fn rotate(&mut self) -> std::io::Result<()> {
-        if let Some(mut file) = self.file.take() {
-            file.flush()?;
-        }
-        for index in (1..=LOG_RETENTION).rev() {
-            let source = rotated_path(&self.path, index);
-            if index == LOG_RETENTION {
-                if source.exists() {
-                    fs::remove_file(source)?;
-                }
-            } else if source.exists() {
-                fs::rename(&source, rotated_path(&self.path, index + 1))?;
-            }
-        }
-        if self.path.exists() {
-            fs::rename(&self.path, rotated_path(&self.path, 1))?;
-        }
-        self.file = Some(
-            OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&self.path)?,
-        );
-        Ok(())
-    }
-}
-
-fn rotated_path(path: &Path, index: usize) -> PathBuf {
-    let mut name = path.as_os_str().to_os_string();
-    name.push(format!(".{index}"));
-    PathBuf::from(name)
-}
-
-fn log_line(log: &Arc<Mutex<RotatingLog>>, stream: &str, line: &str, token: &str) {
-    let line = if token.is_empty() {
-        line.to_owned()
-    } else {
-        line.replace(token, "[REDACTED]")
-    };
-    if let Ok(mut log) = log.lock() {
-        let _ = log.write_line(&format!("[{stream}] {line}"));
-    }
 }
 
 fn spawn_reader<R: Read + Send + 'static>(
@@ -601,8 +523,9 @@ mod tests {
     use super::{
         authenticated_get, configure_process_group, dev_origin_from_host, log_line,
         parse_ready_record, runtime_problems, server_args, validate_api_version, wait_for_ready,
-        RotatingLog, LOG_LIMIT,
+        RotatingLog,
     };
+    use crate::logging::LOG_LIMIT;
     use serde_json::json;
     use std::fs;
     use std::io::{Read, Write};

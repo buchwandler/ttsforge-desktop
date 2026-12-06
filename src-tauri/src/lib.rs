@@ -4,6 +4,7 @@ mod clipboard;
 mod engines;
 mod hotkeys;
 mod instance;
+mod logging;
 mod native;
 mod runtime;
 mod selection;
@@ -23,6 +24,11 @@ use runtime::RuntimeStatus;
 #[tauri::command]
 fn runtime_status(app: AppHandle) -> RuntimeStatus {
     runtime::status(&app)
+}
+
+#[tauri::command]
+fn diagnostic_log_info(app: AppHandle) -> Result<logging::DiagnosticLogInfo, String> {
+    logging::diagnostic_log_info(&app)
 }
 
 #[tauri::command]
@@ -480,6 +486,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             runtime_status,
+            diagnostic_log_info,
             engine_status,
             remove_runtime,
             install_runtime,

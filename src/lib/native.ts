@@ -25,6 +25,17 @@ export interface AudioDevice {
   name: string;
 }
 
+
+export interface DiagnosticLogInfo {
+  directory: string;
+  runtimeLog: string;
+  runtimeLogExists: boolean;
+  runtimeLogBytes: number | null;
+  backendLog: string;
+  backendLogExists: boolean;
+  backendLogBytes: number | null;
+}
+
 const unavailable: NativeCapabilities = {
   audioPlayback: false,
   outputDeviceSelection: false,
@@ -48,6 +59,9 @@ export function nativeCapabilities(): Promise<NativeCapabilities> {
   return inTauri() ? invoke<NativeCapabilities>("native_capabilities") : Promise.resolve(unavailable);
 }
 
+export function diagnosticLogInfo(): Promise<DiagnosticLogInfo | null> {
+  return inTauri() ? invoke<DiagnosticLogInfo>("diagnostic_log_info") : Promise.resolve(null);
+}
 export function listAudioDevices(): Promise<AudioDevice[]> {
   return inTauri() ? invoke<AudioDevice[]>("audio_devices") : Promise.resolve([]);
 }

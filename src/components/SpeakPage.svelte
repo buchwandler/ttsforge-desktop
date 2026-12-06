@@ -3,6 +3,7 @@
   import { open } from "@tauri-apps/plugin-dialog";
   import {
     inspectVoiceProfile,
+    ensureSpacy,
     listEngineOptions,
     listEngines,
     listTargets,
@@ -12,6 +13,8 @@
   import { isAbortError, LatestRequest } from "../lib/setup/latest-request";
   import { createSpeakController } from "../lib/speak/controller";
   import { buildSpeakRequest } from "../lib/speak/request";
+  import { loadSpeakCatalog, type SpeakCatalogApi } from "../lib/speak/catalog";
+  import { createSpacyRecovery, spacyRecoveryDetails } from "../lib/speak/recovery";
   import {
     listAudioDevices,
     nativeCapabilities,
@@ -22,10 +25,11 @@
     stopNativeAudio
   } from "../lib/native";
   import type { AudioDevice, NativeCapabilities } from "../lib/native";
-  import type { EngineChoice, EngineOption, JsonValue, TargetChoice, VoiceChoice, VoiceProfile } from "../lib/types";
+  import type { EngineChoice, EngineOption, JsonValue, SpeechSynthesizeRequest, TargetChoice, VoiceChoice, VoiceProfile } from "../lib/types";
   import type { SpeakPreferences } from "../lib/settings";
   import EngineOptionsEditor from "./EngineOptionsEditor.svelte";
   import VoiceSelector from "./VoiceSelector.svelte";
+  import SpacyRecoveryPanel from "./SpacyRecoveryPanel.svelte";
 
   export let backendReady = false;
   export let nativeFileActions = false;
@@ -43,7 +47,15 @@
   let targets: TargetChoice[] = [];
   let voices: VoiceChoice[] = [];
   let engineOptions: EngineOption[] = [];
+  let observedPreferencesKey = catalogKey(preferences);
+  let observedBackendReady = backendReady;
+  let hydratedCatalogKey = "";
+  let pendingCatalogKey = "";
   let error = "";
+  let retryRequest: { text: string; request: SpeechSynthesizeRequest; maxCharacters: number } | null = null;
+  let spacyRequirement: ReturnType<typeof spacyRecoveryDetails> = null;
+  let spacyInstallBusy = false;
+  let spacyInstallError = "";
   let activeAudio: HTMLAudioElement | null = null;
   let finishPlayback: (() => void) | null = null;
   let playbackUrl = "";
@@ -69,11 +81,18 @@
   let outputDeviceId = "";
   let audioError = "";
 
-  const engineRequests = new LatestRequest();
+  const catalogRequests = new LatestRequest();
   const targetRequests = new LatestRequest();
   const voiceRequests = new LatestRequest();
   const optionRequests = new LatestRequest();
   const profileRequests = new LatestRequest();
+
+  const speakCatalogApi: SpeakCatalogApi = {
+    listEngines: (signal) => listEngines(signal),
+    listTargets: (engine, language, signal) => listTargets(engine, language, signal),
+    listVoices: (engine, target, language, signal) => listVoices(engine, target, language, signal),
+    listEngineOptions: (engine, target, signal) => listEngineOptions(engine, target, signal)
+  };
 
   const controller = createSpeakController(synthesizeSpeech, {
     play: playAudio,
@@ -81,9 +100,30 @@
   });
   const speakState = controller.state;
 
+  const spacyRecovery = createSpacyRecovery(ensureSpacy, async () => {
+    if (!retryRequest) return;
+    await controller.speak(retryRequest.text, retryRequest.request, retryRequest.maxCharacters);
+  });
+  $: spacyRequirement = spacyRecoveryDetails($speakState.error);
   $: if (preferences !== savedPreferences) {
     savedPreferences = preferences;
+    const nextKey = catalogKey(preferences);
     prefs = { ...preferences, engineOptions: { ...preferences.engineOptions } };
+    if (nextKey !== observedPreferencesKey) {
+      observedPreferencesKey = nextKey;
+      hydratedCatalogKey = "";
+      if (backendReady) void hydrateCatalog();
+    }
+  }
+  $: if (backendReady !== observedBackendReady) {
+    observedBackendReady = backendReady;
+    if (backendReady) void hydrateCatalog(true);
+    else {
+      cancelCatalogHydration();
+      targetRequests.cancel();
+      voiceRequests.cancel();
+      optionRequests.cancel();
+    }
   }
   $: if (nativeAction && nativeAction.id !== lastNativeActionId) {
     lastNativeActionId = nativeAction.id;
@@ -94,20 +134,13 @@
 
   onMount(() => {
     void loadNativeCapabilities();
-    const ticket = engineRequests.begin();
-    void listEngines(ticket.signal)
-      .then((result) => {
-        if (engineRequests.isCurrent(ticket.generation)) engines = result;
-      })
-      .catch((reason) => {
-        if (engineRequests.isCurrent(ticket.generation) && !isAbortError(reason)) error = message(reason);
-      });
+    if (backendReady) void hydrateCatalog(true);
     if (prefs.profilePath) void inspectProfile(prefs.profilePath);
   });
 
   onDestroy(() => {
     controller.dispose();
-    engineRequests.cancel();
+    catalogRequests.cancel();
     targetRequests.cancel();
     voiceRequests.cancel();
     optionRequests.cancel();
@@ -191,14 +224,32 @@
     if (nativeFileActions) void stopNativeAudio().catch((reason) => { audioError = message(reason); });
   }
 
+  function catalogKey(value: Pick<SpeakPreferences, "mode" | "language" | "engine" | "target" | "voice" | "engineOptions">): string {
+    return JSON.stringify([value.mode, value.language, value.engine, value.target, value.voice, value.engineOptions]);
+  }
+
+  function cancelCatalogHydration(): void {
+    catalogRequests.cancel();
+    pendingCatalogKey = "";
+    hydratedCatalogKey = "";
+  }
+
   function updatePreferences(patch: Partial<SpeakPreferences>): void {
+    const previousKey = catalogKey(prefs);
     prefs = { ...prefs, ...patch };
+    const nextKey = catalogKey(prefs);
+    if (nextKey !== previousKey) {
+      observedPreferencesKey = nextKey;
+      hydratedCatalogKey = "";
+    }
     onPreferencesChange(prefs);
   }
 
   function changeMode(value: string): void {
+    cancelCatalogHydration();
     controller.stop();
     updatePreferences({ mode: value === "direct" ? "direct" : "profile" });
+    if (prefs.mode === "direct") void hydrateCatalog(true);
   }
 
   function updateProfilePath(value: string): void {
@@ -242,7 +293,43 @@
     }
   }
 
+
+  async function hydrateCatalog(force = false): Promise<void> {
+    if (!backendReady) return;
+    const preferencesSnapshot = prefs;
+    const key = catalogKey(preferencesSnapshot);
+    if (pendingCatalogKey === key || (!force && hydratedCatalogKey === key)) return;
+
+    const ticket = catalogRequests.begin();
+    pendingCatalogKey = key;
+    targetRequests.cancel();
+    voiceRequests.cancel();
+    optionRequests.cancel();
+    error = "";
+
+    try {
+      const result = await loadSpeakCatalog(preferencesSnapshot, speakCatalogApi, ticket.signal);
+      if (!catalogRequests.isCurrent(ticket.generation) || !result || !backendReady || catalogKey(prefs) !== key) return;
+
+      engines = result.engines;
+      targets = result.targets;
+      voices = result.voices;
+      engineOptions = result.engineOptions;
+      const selectionChanged = result.selection.engine !== prefs.engine
+        || result.selection.target !== prefs.target
+        || result.selection.voice !== prefs.voice
+        || JSON.stringify(result.selection.engineOptions) !== JSON.stringify(prefs.engineOptions);
+      if (selectionChanged) updatePreferences(result.selection);
+      hydratedCatalogKey = catalogKey(prefs);
+    } catch (reason) {
+      if (catalogRequests.isCurrent(ticket.generation) && !isAbortError(reason)) error = message(reason);
+    } finally {
+      if (catalogRequests.isCurrent(ticket.generation)) pendingCatalogKey = "";
+    }
+  }
+
   function selectEngine(value: string): void {
+    cancelCatalogHydration();
     controller.stop();
     updatePreferences({ engine: value, target: "", voice: "", engineOptions: {} });
     targets = [];
@@ -263,6 +350,7 @@
   }
 
   function selectTarget(value: string): void {
+    cancelCatalogHydration();
     controller.stop();
     updatePreferences({ target: value, voice: "", engineOptions: {} });
     voices = [];
@@ -289,12 +377,14 @@
   }
 
   function changeLanguage(value: string): void {
+    cancelCatalogHydration();
     updatePreferences({ language: value });
     if (prefs.mode === "direct") selectEngine(prefs.engine);
     controller.stop();
   }
 
   function updateEngineOptions(value: Record<string, JsonValue>): void {
+    cancelCatalogHydration();
     controller.stop();
     updatePreferences({ engineOptions: value });
   }
@@ -307,7 +397,7 @@
 
   async function speak(): Promise<void> {
     error = "";
-    if (!backendReady) return;
+    if (!backendReady || spacyInstallBusy) return;
     if (prefs.mode === "profile" && !profile) {
       error = "Inspect a Voice Profile before speaking.";
       return;
@@ -316,7 +406,25 @@
       error = "Select a direct voice engine and target.";
       return;
     }
-    await controller.speak(text, buildSpeakRequest(text, prefs), prefs.maxCharacters);
+    const request = buildSpeakRequest(text, prefs);
+    retryRequest = { text, request, maxCharacters: prefs.maxCharacters };
+    spacyRecovery.reset();
+    spacyInstallError = "";
+    await controller.speak(text, request, prefs.maxCharacters);
+  }
+
+  async function installRequiredSpacy(): Promise<void> {
+    const failure = $speakState.error;
+    if (spacyInstallBusy || !retryRequest || !spacyRecovery.canRecover(failure)) return;
+    spacyInstallError = "";
+    spacyInstallBusy = true;
+    try {
+      await spacyRecovery.run(failure);
+    } catch (reason) {
+      spacyInstallError = message(reason);
+    } finally {
+      spacyInstallBusy = false;
+    }
   }
 </script>
 
@@ -373,7 +481,7 @@
           {voices}
           onEngine={selectEngine}
           onTarget={selectTarget}
-          onVoice={(value) => { controller.stop(); updatePreferences({ voice: value }); }}
+          onVoice={(value) => { cancelCatalogHydration(); controller.stop(); updatePreferences({ voice: value }); }}
           onPreviewVoice={previewSelectedVoice}
         />
         <EngineOptionsEditor enabled={backendReady && Boolean(prefs.target)} options={engineOptions} values={prefs.engineOptions} onChange={updateEngineOptions} />
@@ -399,10 +507,20 @@
       <button class="secondary" type="button" disabled={!nativeFileActions || !capabilities.clipboardRead} onclick={readClipboard}>Read Clipboard</button>
       <button class="secondary" type="button" disabled={!nativeFileActions || !capabilities.selectionCapture} onclick={readSelection}>Read Selection</button>
       <button class="secondary" type="button" disabled={$speakState.phase !== "synthesizing" && $speakState.phase !== "playing"} onclick={() => controller.stop()}>Stop</button>
-      <button class="primary" type="button" disabled={!backendReady || !text.trim()} onclick={speak}>{$speakState.phase === "synthesizing" ? "Speak again" : "Speak"}</button>
+      <button class="primary" type="button" disabled={!backendReady || !text.trim() || spacyInstallBusy} onclick={speak}>{$speakState.phase === "synthesizing" ? "Speak again" : "Speak"}</button>
     </div>
     <div class="status" role="status" aria-live="polite">Status: {$speakState.phase}</div>
-    {#if $speakState.error}<div class="error-box" role="alert">{$speakState.error}</div>{/if}
+    {#if spacyRequirement && spacyRecovery.canRecover($speakState.error)}
+      <SpacyRecoveryPanel
+        language={spacyRequirement.language}
+        model={spacyRequirement.model}
+        busy={spacyInstallBusy}
+        retryAvailable={spacyRecovery.canRecover($speakState.error)}
+        installError={spacyInstallError}
+        onInstall={installRequiredSpacy}
+      />
+    {/if}
+    {#if $speakState.error}<div class="error-box" role="alert">{$speakState.error.message}</div>{/if}
     {#if error}<div class="error-box" role="alert">{error}</div>{/if}
     {#if audioError}<div class="error-box" role="alert">Audio: {audioError}</div>{/if}
   </section>
