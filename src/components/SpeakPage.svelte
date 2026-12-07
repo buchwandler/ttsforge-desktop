@@ -8,13 +8,14 @@
     listEngines,
     listTargets,
     listVoices,
+    listSpacy,
     synthesizeSpeech
   } from "../lib/api";
   import { isAbortError, LatestRequest } from "../lib/setup/latest-request";
   import { createSpeakController } from "../lib/speak/controller";
   import { buildSpeakRequest } from "../lib/speak/request";
   import { loadSpeakCatalog, type SpeakCatalogApi } from "../lib/speak/catalog";
-  import { createSpacyRecovery, spacyRecoveryDetails } from "../lib/speak/recovery";
+  import { createSpacyRecovery, spacyRecoveryDetails, type SpacyTier } from "../lib/speak/recovery";
   import {
     listAudioDevices,
     nativeCapabilities,
@@ -25,7 +26,7 @@
     stopNativeAudio
   } from "../lib/native";
   import type { AudioDevice, NativeCapabilities } from "../lib/native";
-  import type { EngineChoice, EngineOption, JsonValue, SpeechSynthesizeRequest, TargetChoice, VoiceChoice, VoiceProfile } from "../lib/types";
+  import type { EngineChoice, EngineOption, JsonValue, SpeechSynthesizeRequest, SpacyModel, TargetChoice, VoiceChoice, VoiceProfile } from "../lib/types";
   import type { SpeakPreferences } from "../lib/settings";
   import EngineOptionsEditor from "./EngineOptionsEditor.svelte";
   import VoiceSelector from "./VoiceSelector.svelte";
@@ -56,6 +57,9 @@
   let spacyRequirement: ReturnType<typeof spacyRecoveryDetails> = null;
   let spacyInstallBusy = false;
   let spacyInstallError = "";
+  let spacyInventory: SpacyModel[] | null = null;
+  let spacyInventoryError = "";
+  let spacyRecoveryTier: SpacyTier = preferences.spacyModelSize === "auto" ? "sm" : preferences.spacyModelSize;
   let activeAudio: HTMLAudioElement | null = null;
   let finishPlayback: (() => void) | null = null;
   let playbackUrl = "";
@@ -86,6 +90,7 @@
   const voiceRequests = new LatestRequest();
   const optionRequests = new LatestRequest();
   const profileRequests = new LatestRequest();
+  const spacyInventoryRequests = new LatestRequest();
 
   const speakCatalogApi: SpeakCatalogApi = {
     listEngines: (signal) => listEngines(signal),
@@ -100,9 +105,14 @@
   });
   const speakState = controller.state;
 
-  const spacyRecovery = createSpacyRecovery(ensureSpacy, async () => {
+  const spacyRecovery = createSpacyRecovery(ensureSpacy, async (tier) => {
     if (!retryRequest) return;
-    await controller.speak(retryRequest.text, retryRequest.request, retryRequest.maxCharacters);
+    const pending = retryRequest;
+    updatePreferences({ spacyModelSize: tier });
+    const request = { ...pending.request, spacy_model_size: tier };
+    retryRequest = { ...pending, request };
+    if (spacyRequirement) await loadSpacyInventory(spacyRequirement.language);
+    await controller.speak(pending.text, request, pending.maxCharacters);
   });
   $: spacyRequirement = spacyRecoveryDetails($speakState.error);
   $: if (preferences !== savedPreferences) {
@@ -145,6 +155,7 @@
     voiceRequests.cancel();
     optionRequests.cancel();
     profileRequests.cancel();
+    spacyInventoryRequests.cancel();
   });
 
   async function loadNativeCapabilities(): Promise<void> {
@@ -153,6 +164,21 @@
       if (capabilities.outputDeviceSelection) devices = await listAudioDevices();
     } catch (reason) {
       error = message(reason);
+    }
+  }
+
+
+  async function loadSpacyInventory(language: string): Promise<void> {
+    const ticket = spacyInventoryRequests.begin();
+    spacyInventory = null;
+    spacyInventoryError = "";
+    try {
+      const models = await listSpacy(language, ticket.signal);
+      if (spacyInventoryRequests.isCurrent(ticket.generation)) spacyInventory = models;
+    } catch (reason) {
+      if (spacyInventoryRequests.isCurrent(ticket.generation) && !isAbortError(reason)) {
+        spacyInventoryError = message(reason);
+      }
     }
   }
 
@@ -411,6 +437,16 @@
     spacyRecovery.reset();
     spacyInstallError = "";
     await controller.speak(text, request, prefs.maxCharacters);
+    const details = spacyRecoveryDetails($speakState.error);
+    if (details) {
+      spacyRecoveryTier = prefs.spacyModelSize === "auto" ? details.tier : prefs.spacyModelSize;
+      await loadSpacyInventory(details.language);
+    }
+  }
+
+  function changeRecoveryTier(tier: SpacyTier): void {
+    spacyRecoveryTier = tier;
+    updatePreferences({ spacyModelSize: tier });
   }
 
   async function installRequiredSpacy(): Promise<void> {
@@ -419,7 +455,7 @@
     spacyInstallError = "";
     spacyInstallBusy = true;
     try {
-      await spacyRecovery.run(failure);
+      await spacyRecovery.run(failure, spacyRecoveryTier);
     } catch (reason) {
       spacyInstallError = message(reason);
     } finally {
@@ -443,6 +479,21 @@
       <select value={prefs.mode} onchange={(event) => changeMode(event.currentTarget.value)}>
         <option value="profile">Saved Voice Profile</option>
         <option value="direct">Direct voice</option>
+      </select>
+    </label>
+
+
+    <label class="mode-field">
+      <span>Linguistic model</span>
+      <select
+        value={prefs.spacyModelSize}
+        onchange={(event) => updatePreferences({ spacyModelSize: event.currentTarget.value as SpeakPreferences["spacyModelSize"] })}
+      >
+        <option value="auto">Auto</option>
+        <option value="sm">Small (sm)</option>
+        <option value="md">Medium (md) · balanced</option>
+        <option value="lg">Large (lg) · higher quality</option>
+        <option value="trf">Transformer (trf) · heaviest</option>
       </select>
     </label>
 
@@ -513,10 +564,15 @@
     {#if spacyRequirement && spacyRecovery.canRecover($speakState.error)}
       <SpacyRecoveryPanel
         language={spacyRequirement.language}
-        model={spacyRequirement.model}
+        recommendedTier={spacyRequirement.tier}
+        recommendedModel={spacyRequirement.model}
+        inventory={spacyInventory}
+        inventoryError={spacyInventoryError}
+        selectedTier={spacyRecoveryTier}
         busy={spacyInstallBusy}
         retryAvailable={spacyRecovery.canRecover($speakState.error)}
         installError={spacyInstallError}
+        onTierChange={changeRecoveryTier}
         onInstall={installRequiredSpacy}
       />
     {/if}

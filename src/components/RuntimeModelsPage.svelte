@@ -1,4 +1,5 @@
 <script lang="ts">
+  import CorePythonLibraries from "./CorePythonLibraries.svelte";
   import ModelResourceManager from "./ModelResourceManager.svelte";
   import RuntimeCard from "./RuntimeCard.svelte";
   import EngineManager from "./EngineManager.svelte";
@@ -6,7 +7,8 @@
   import type {
     EngineAction,
     EnginePackageStatus,
-    RuntimeStatus
+    RuntimeStatus,
+    ManagedPackageStatus
   } from "../lib/types";
   import type { RuntimeResponse } from "../lib/api";
   import type { EngineModelResource, ResourceOperation, ResourceOperationRequest } from "../lib/api";
@@ -14,6 +16,10 @@
   export let runtime: RuntimeStatus | null = null;
   export let runtimeDetails: RuntimeResponse | null = null;
   export let engines: EnginePackageStatus[] = [];
+  export let managedPackages: ManagedPackageStatus[] = [];
+  export let packageLoading = false;
+  export let packageOperation = "";
+  export let packageMessage = "";
   export let busy = false;
   export let refreshing = false;
   export let backendReady = false;
@@ -35,6 +41,9 @@
   export let onInstallRuntime: () => void;
   export let onStartBackend: () => void;
   export let onEngineAction: (engineId: string, action: EngineAction) => void;
+  export let onPackageUpdate: (packageId: string) => void;
+  export let onPackageRepair: (packageId: string) => void;
+  export let onPackageUpdateAll: () => void;
   export let onRemoveRuntime: (resetEngineChoices: boolean) => void | Promise<void> = () => {};
   export let onRefresh: () => void;
 </script>
@@ -63,6 +72,20 @@
 
     <StorageSummary {runtime} {engines} resources={resources} />
 
+
+    <div class="span-2">
+      <CorePythonLibraries
+        packages={managedPackages}
+        nativeDesktop={nativeDesktop}
+        loading={packageLoading}
+        busy={busy || locked}
+        operation={packageOperation}
+        message={packageMessage}
+        onUpdate={onPackageUpdate}
+        onRepair={onPackageRepair}
+        onUpdateAll={onPackageUpdateAll}
+      />
+    </div>
     <div class="span-2">
       <EngineManager
         {engines}

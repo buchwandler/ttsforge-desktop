@@ -6,8 +6,11 @@ mod hotkeys;
 mod instance;
 mod logging;
 mod native;
+mod packages;
+mod provider_credentials;
 mod runtime;
 mod selection;
+mod spacy;
 
 use std::sync::Mutex;
 use tauri::menu::{Menu, MenuItem};
@@ -24,6 +27,181 @@ use runtime::RuntimeStatus;
 #[tauri::command]
 fn runtime_status(app: AppHandle) -> RuntimeStatus {
     runtime::status(&app)
+}
+
+#[tauri::command]
+fn mimo_credential_status(
+    app: AppHandle,
+) -> Result<provider_credentials::MimoCredentialStatus, String> {
+    provider_credentials::status(&app)
+}
+
+#[tauri::command]
+fn save_mimo_credentials(
+    app: AppHandle,
+    state: State<'_, Mutex<BackendState>>,
+    mutation: State<'_, RuntimeMutationGate>,
+    input: provider_credentials::MimoCredentialInput,
+) -> Result<provider_credentials::MimoCredentialStatus, String> {
+    let credential = provider_credentials::validate(input)?;
+    let _guard = mutation.acquire()?;
+    let (status, restarted) = provider_credentials::mutate_and_restart(
+        || stop_backend_for_mutation(&state),
+        || provider_credentials::save(&app, credential),
+        || restart_backend_if_needed(&app, &state, true).map(|_| ()),
+    )?;
+    verify_restarted_backend_health(&state, restarted)?;
+    Ok(status)
+}
+
+#[tauri::command]
+fn clear_mimo_credentials(
+    app: AppHandle,
+    state: State<'_, Mutex<BackendState>>,
+    mutation: State<'_, RuntimeMutationGate>,
+) -> Result<provider_credentials::MimoCredentialStatus, String> {
+    let _guard = mutation.acquire()?;
+    let (status, restarted) = provider_credentials::mutate_and_restart(
+        || stop_backend_for_mutation(&state),
+        || provider_credentials::clear(&app),
+        || restart_backend_if_needed(&app, &state, true).map(|_| ()),
+    )?;
+    verify_restarted_backend_health(&state, restarted)?;
+    Ok(status)
+}
+
+fn verify_restarted_backend_health(
+    state: &Mutex<BackendState>,
+    restarted: bool,
+) -> Result<(), String> {
+    if !restarted {
+        return Ok(());
+    }
+    let mut backend = state
+        .lock()
+        .map_err(|_| "Backend state lock is poisoned.".to_string())?;
+    if backend.engine_catalog()?.is_none() {
+        return Err("Restarted backend engine catalog is unavailable.".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn managed_package_status(app: AppHandle) -> Result<Vec<packages::ManagedPackageStatus>, String> {
+    let registry = packages::PackageRegistry::bundled()?;
+    let python = runtime::venv_python(&runtime::runtime_root(&app)?);
+    if !python.is_file() {
+        return Err("Install the managed runtime before inspecting Python libraries.".into());
+    }
+    packages::status(&python, &registry)
+}
+
+#[tauri::command]
+async fn update_managed_package(
+    app: AppHandle,
+    state: State<'_, Mutex<BackendState>>,
+    mutation: State<'_, RuntimeMutationGate>,
+    package_id: String,
+) -> Result<Vec<packages::ManagedPackageStatus>, String> {
+    mutate_managed_packages(
+        app,
+        state,
+        mutation,
+        Some(package_id),
+        packages::PackageAction::Update,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn repair_managed_package(
+    app: AppHandle,
+    state: State<'_, Mutex<BackendState>>,
+    mutation: State<'_, RuntimeMutationGate>,
+    package_id: String,
+) -> Result<Vec<packages::ManagedPackageStatus>, String> {
+    mutate_managed_packages(
+        app,
+        state,
+        mutation,
+        Some(package_id),
+        packages::PackageAction::Repair,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn update_managed_packages(
+    app: AppHandle,
+    state: State<'_, Mutex<BackendState>>,
+    mutation: State<'_, RuntimeMutationGate>,
+) -> Result<Vec<packages::ManagedPackageStatus>, String> {
+    mutate_managed_packages(app, state, mutation, None, packages::PackageAction::Update).await
+}
+
+async fn mutate_managed_packages(
+    app: AppHandle,
+    state: State<'_, Mutex<BackendState>>,
+    mutation: State<'_, RuntimeMutationGate>,
+    id: Option<String>,
+    action: packages::PackageAction,
+) -> Result<Vec<packages::ManagedPackageStatus>, String> {
+    let registry = packages::PackageRegistry::bundled()?;
+    if let Some(id) = &id {
+        registry.get(id)?;
+    }
+    let _guard = mutation.acquire()?;
+    let root = runtime::runtime_root(&app)?;
+    let python = runtime::venv_python(&root);
+    if !python.is_file() {
+        return Err("Install the managed runtime before managing Python libraries.".into());
+    }
+    let required = runtime::status(&app).ttsforge_required_version;
+    let args = packages::mutation_args(&python, &registry, id.as_deref(), action, &required)?;
+    let log = runtime::open_runtime_log(&app)?;
+    let was_running = stop_backend_for_mutation(&state)?;
+    let operation = async {
+        runtime::run_uv(&app, &root, "managed_package_mutation", args, &log).await?;
+        let statuses = packages::status(&python, &registry)?;
+        if let Some(bad) = statuses.iter().find(|status| status.state != "ready") {
+            return Err(format!(
+                "Managed library {} is {} after mutation.",
+                bad.id, bad.state
+            ));
+        }
+        runtime::run_uv(
+            &app,
+            &root,
+            "managed_package_dependency_check",
+            vec![
+                "pip".into(),
+                "check".into(),
+                "--python".into(),
+                python.display().to_string(),
+            ],
+            &log,
+        )
+        .await?;
+        packages::verify_runtime(&python)?;
+        let runtime_status = runtime::status(&app);
+        if !runtime_status.installed {
+            return Err(runtime_status.message);
+        }
+        Ok(statuses)
+    }
+    .await;
+    let (statuses, restarted) = packages::finish_mutation(operation, || {
+        restart_backend_if_needed(&app, &state, was_running)
+    })?;
+    if restarted {
+        let mut backend = state
+            .lock()
+            .map_err(|_| "Backend state lock is poisoned.".to_string())?;
+        if backend.engine_catalog()?.is_none() {
+            return Err("Restarted backend engine catalog is unavailable.".into());
+        }
+    }
+    Ok(statuses)
 }
 
 #[tauri::command]
@@ -97,6 +275,107 @@ fn remove_runtime(
         },
         Err(error) => Err(error),
     }
+}
+
+#[tauri::command]
+async fn install_spacy_model(
+    app: AppHandle,
+    state: State<'_, Mutex<BackendState>>,
+    mutation: State<'_, RuntimeMutationGate>,
+    language: String,
+    tier: String,
+) -> Result<spacy::SpacyModel, String> {
+    spacy::validate_request(&language, &tier)?;
+    let _guard = mutation.acquire()?;
+    let status = runtime::status(&app);
+    if !status.installed {
+        return Err(status.message);
+    }
+    let root = runtime::runtime_root(&app)?;
+    if !runtime::venv_python(&root).is_file() {
+        return Err("The managed Python interpreter is unavailable.".into());
+    }
+    let log = runtime::open_runtime_log(&app)?;
+    let details = format!("language={language} tier={tier}");
+    logging::write_event(&log, "spacy_model_install_start", "started", &details)?;
+    let report_failure = |error: String| {
+        let details = format!("language={language} tier={tier} error={error}");
+        let _ = logging::write_event(&log, "spacy_model_install_failure", "failure", &details);
+        error
+    };
+    let backend_was_running = match stop_backend_for_mutation(&state) {
+        Ok(was_running) => was_running,
+        Err(error) => return Err(report_failure(error)),
+    };
+    let install_language = language.clone();
+    let install_tier = tier.clone();
+    let install_log = log.clone();
+    let operation = tauri::async_runtime::spawn_blocking(move || {
+        spacy::install_and_verify(&root, &install_language, &install_tier, &install_log)
+    })
+    .await
+    .map_err(|error| format!("spaCy provisioning process failed: {error}"))
+    .and_then(|result| result);
+    let finished = spacy::finish_mutation(operation, || {
+        restart_backend_if_needed(&app, &state, backend_was_running)
+    });
+    let (installed, restarted) = match finished {
+        Ok(result) => result,
+        Err(error) => return Err(report_failure(error)),
+    };
+    let success_details = format!("language={language} tier={tier} model={}", installed.model);
+    if !restarted {
+        logging::write_event(
+            &log,
+            "spacy_model_install_success",
+            "success",
+            &success_details,
+        )?;
+        return Ok(installed);
+    }
+    let inventory = {
+        let mut backend = state.lock().map_err(|_| {
+            report_failure("Backend state lock is poisoned after restart.".to_string())
+        })?;
+        backend
+            .spacy_models(&language)
+            .map_err(|error| report_failure(error))?
+    }
+    .ok_or_else(|| {
+        report_failure("The restarted backend did not return a spaCy model inventory.".to_string())
+    })?;
+    let models: Vec<spacy::SpacyModel> = serde_json::from_value(inventory).map_err(|error| {
+        report_failure(format!(
+            "The restarted backend returned an invalid spaCy inventory: {error}"
+        ))
+    })?;
+    let refreshed = models
+        .into_iter()
+        .find(|model| model.language == language && model.tier == tier)
+        .ok_or_else(|| {
+            report_failure(
+                "The restarted backend did not report the selected spaCy model.".to_string(),
+            )
+        })?;
+    if refreshed.model != installed.model {
+        return Err(report_failure(
+            "The restarted backend reported a different spaCy model than fresh verification."
+                .to_string(),
+        ));
+    }
+    if !refreshed.installed {
+        return Err(report_failure(format!(
+            "The restarted backend still reports spaCy model {} as unavailable.",
+            refreshed.model
+        )));
+    }
+    logging::write_event(
+        &log,
+        "spacy_model_install_success",
+        "success",
+        &success_details,
+    )?;
+    Ok(refreshed)
 }
 
 #[tauri::command]
@@ -485,9 +764,17 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            mimo_credential_status,
+            save_mimo_credentials,
+            clear_mimo_credentials,
             runtime_status,
+            managed_package_status,
+            update_managed_package,
+            repair_managed_package,
+            update_managed_packages,
             diagnostic_log_info,
             engine_status,
+            install_spacy_model,
             remove_runtime,
             install_runtime,
             install_engine,

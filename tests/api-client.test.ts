@@ -15,6 +15,7 @@ import {
   getResourceOperation,
   getHealth,
   getSystem,
+  ensureSpacy,
   inspectDocument,
   inspectSpeechInventory,
   inspectSpeechReplacementProfile,
@@ -114,6 +115,26 @@ describe("TTSForge API client", () => {
     await getHealth(controller.signal);
 
     expect(fetchMock.mock.calls[0][1]?.signal).toBe(controller.signal);
+  });
+
+
+  it("keeps spaCy provisioning on TTSForge in browser mode", async () => {
+    configureBackend(backend);
+    const model = {
+      language: "pt-BR",
+      tier: "lg",
+      model: "pt_core_news_lg",
+      installed: true,
+      spacy_version: "3.8.0",
+      model_version: "3.8.0"
+    };
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => jsonResponse(model));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(ensureSpacy({ language: "pt-BR", tier: "lg", offline: false })).resolves.toEqual(model);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(new URL(String(url)).pathname).toBe("/api/v1/resources/spacy/ensure");
+    expect(JSON.parse(String(init?.body))).toEqual({ language: "pt-BR", tier: "lg", offline: false });
   });
 
   it("provides an authenticated client operation for every contract endpoint", () => {

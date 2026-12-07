@@ -42,6 +42,7 @@ const ALLOWED_ENGINE_DISTRIBUTIONS: &[&str] = &[
     "chatterboxsynth",
     "inflectsynth",
     "kittensynth",
+    "mimosynth",
     "pykokoro",
     "pipersynth",
     "phononsynth",
@@ -662,9 +663,24 @@ uninstall_distributions = ["kittensynth"]
     #[test]
     fn bundled_registry_has_unique_trusted_engine_entries() {
         let registry = EngineRegistry::bundled();
-        assert_eq!(registry.engines.len(), 10);
+        assert_eq!(registry.engines.len(), 11);
         assert!(registry.get("kitten").is_ok());
         assert!(registry.get("unsupported").is_err());
+    }
+
+    #[test]
+    fn mimo_registry_limits_install_and_remove_to_mimosynth() {
+        let registry = EngineRegistry::bundled();
+        let mimo = registry.get("mimo").unwrap();
+        assert_eq!(mimo.distribution, "mimosynth");
+        assert_eq!(mimo.install_spec, "mimosynth>=0.1,<0.2");
+        assert_eq!(mimo.uninstall_distributions, ["mimosynth"]);
+        let python = Path::new("runtime/venv/bin/python");
+        assert_eq!(
+            install_args(python, &mimo.install_spec).last().unwrap(),
+            "mimosynth>=0.1,<0.2"
+        );
+        assert_eq!(uninstall_args(python, mimo).last().unwrap(), "mimosynth");
     }
 
     #[test]

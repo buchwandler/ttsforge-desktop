@@ -161,9 +161,9 @@ const spacy: SpacyModel[] = [
     language: "en-US",
     tier: "lg",
     model: "en_core_web_lg",
-    installed: true,
+    installed: false,
     spacy_version: "3.8.0",
-    model_version: "3.8.0"
+    model_version: null
   },
   {
     language: "en-US",
@@ -774,8 +774,11 @@ export function mockEngineOptions(): EngineOption[] {
 }
 
 export function mockEnsureSpacy(language: string, tier: string): SpacyModel {
-  const model = spacy.find((item) => item.tier === tier) ?? spacy[0];
-  return { ...model, language, installed: true };
+  const index = spacy.findIndex((item) => item.language === language && item.tier === tier);
+  const model = spacy[index] ?? spacy.find((item) => item.tier === tier) ?? spacy[0];
+  const installed = { ...model, language, tier, installed: true };
+  if (index >= 0) spacy[index] = installed;
+  return { ...installed };
 }
 
 export function mockSpeechProfiles(directory: string): { directory: string; profiles: SpeechProfileChoice[] } {

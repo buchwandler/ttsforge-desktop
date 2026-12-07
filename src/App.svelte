@@ -56,6 +56,7 @@
     EngineChoice,
     EngineOption,
     EnginePackageStatus,
+    ManagedPackageStatus,
     JobStatus,
     JsonValue,
     RuntimeStatus,
@@ -107,6 +108,11 @@
     diagnosticLogInfo,
     nativeCapabilities,
     type DiagnosticLogInfo,
+    managedPackageStatus,
+    updateManagedPackage,
+    repairManagedPackage,
+    updateManagedPackages,
+
     type NativeCapabilities
   } from "./lib/native";
 
@@ -138,6 +144,10 @@
   let preflightConflict = false;
   let engines: EngineChoice[] = [];
   let enginePackageStatuses: EnginePackageStatus[] = [];
+  let managedPackageStatuses: ManagedPackageStatus[] = [];
+  let packageLoading = false;
+  let packageOperation = "";
+  let packageMessage = "";
   let targets: TargetChoice[] = [];
   let voices: VoiceChoice[] = [];
   let spacyModels: SpacyModel[] = [];
@@ -452,6 +462,7 @@
 
   async function refreshRuntimeWorkspace() {
     runtimePageLoading = true;
+    packageLoading = inTauri();
     try {
       const [nextRuntime, packageStatuses] = await Promise.all([
         runtimeStatus(),
@@ -459,6 +470,17 @@
       ]);
       runtime = nextRuntime;
       enginePackageStatuses = packageStatuses;
+      if (inTauri() && nextRuntime.installed) {
+        try {
+          managedPackageStatuses = await managedPackageStatus();
+          packageMessage = "";
+        } catch (reason) {
+          managedPackageStatuses = [];
+          packageMessage = reason instanceof Error ? reason.message : String(reason);
+        }
+      } else {
+        managedPackageStatuses = [];
+      }
 
       if (inTauri()) {
         const info = await backendStatus();
@@ -476,11 +498,36 @@
       }
     } finally {
       runtimePageLoading = false;
+      packageLoading = false;
     }
   }
 
   async function refreshRuntimePage() {
     await run(refreshRuntimeWorkspace);
+  }
+
+  async function managePythonPackage(packageId: string | null, action: "update" | "repair" | "all") {
+    await run(async () => {
+      runtimeBusy = true;
+      packageOperation = action === "all" ? "all" : `${packageId}:${action}`;
+      packageMessage = "";
+      try {
+        if (action === "all") {
+          managedPackageStatuses = await updateManagedPackages();
+        } else if (action === "repair") {
+          managedPackageStatuses = await repairManagedPackage(packageId!);
+        } else {
+          managedPackageStatuses = await updateManagedPackage(packageId!);
+        }
+        await refreshRuntimeWorkspace();
+        packageMessage = action === "all"
+          ? "Supported Python libraries were updated and verified."
+          : `${managedPackageStatuses.find((item) => item.id === packageId)?.label ?? packageId} was ${action === "repair" ? "repaired" : "updated"} and verified.`;
+      } finally {
+        runtimeBusy = false;
+        packageOperation = "";
+      }
+    });
   }
 
   async function manageEngine(engineId: string, action: EngineAction) {
@@ -1221,6 +1268,10 @@
       {runtime}
       runtimeDetails={backendRuntime}
       engines={enginePackageStatuses}
+      managedPackages={managedPackageStatuses}
+      packageLoading={packageLoading}
+      packageOperation={packageOperation}
+      packageMessage={packageMessage}
       resources={modelResources}
       resourceOperations={resourceOperations}
       resourceInventoryErrors={resourceInventoryErrors}
@@ -1241,6 +1292,9 @@
       onRemoveRuntime={removeManagedRuntime}
       onStartBackend={connectBackend}
       onEngineAction={manageEngine}
+      onPackageUpdate={(packageId) => managePythonPackage(packageId, "update")}
+      onPackageRepair={(packageId) => managePythonPackage(packageId, "repair")}
+      onPackageUpdateAll={() => managePythonPackage(null, "all")}
       onResourceAction={manageModelResource}
       onPollResourceOperation={refreshResourceOperation}
       onRefresh={refreshRuntimePage}

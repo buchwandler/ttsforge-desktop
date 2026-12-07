@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { TtsForgeApiError } from "../src/lib/api";
-import { createSpacyRecovery, spacyRecoveryDetails, type SpacyEnsureRequest } from "../src/lib/speak/recovery";
+import { createSpacyRecovery, spacyRecoveryDetails, type SpacyEnsureRequest, type SpacyTier } from "../src/lib/speak/recovery";
 import { createSpeakController, type SpeakState } from "../src/lib/speak/controller";
 import { buildSpeakRequest } from "../src/lib/speak/request";
 import { loadSpeakCatalog, type SpeakCatalogApi } from "../src/lib/speak/catalog";
@@ -18,6 +18,7 @@ const preferences: SpeakPreferences = {
   target: "v1",
   voice: "af_heart",
   language: "en-US",
+  spacyModelSize: "auto",
   engineOptions: { speed: 0.9 },
   maxCharacters: 100
 };
@@ -175,17 +176,21 @@ describe("spaCy recovery", () => {
     }
   };
 
-  it("uses the exact returned language and tier, then retries once", async () => {
+  it("provisions the explicitly selected tier instead of the server recommendation, then retries once", async () => {
     const ensure = vi.fn(async (_request: SpacyEnsureRequest) => ({}));
-    const retry = vi.fn(async () => {});
+    const requests: SpeechSynthesizeRequest[] = [];
+    const retry = vi.fn(async (tier: SpacyTier) => {
+      requests.push({ ...buildSpeakRequest("hello", preferences), spacy_model_size: tier });
+    });
     const recovery = createSpacyRecovery(ensure, retry);
 
     expect(recovery.canRecover(failure)).toBe(true);
-    await expect(recovery.run(failure)).resolves.toBe(true);
-    expect(ensure).toHaveBeenCalledWith({ language: "pt-BR", tier: "md", offline: false });
-    expect(retry).toHaveBeenCalledTimes(1);
+    await expect(recovery.run(failure, "lg")).resolves.toBe(true);
+    expect(ensure).toHaveBeenCalledWith({ language: "pt-BR", tier: "lg", offline: false });
+    expect(retry).toHaveBeenCalledWith("lg");
+    expect(requests[0].spacy_model_size).toBe("lg");
     expect(recovery.canRecover(failure)).toBe(false);
-    await expect(recovery.run(failure)).resolves.toBe(false);
+    await expect(recovery.run(failure, "lg")).resolves.toBe(false);
     expect(retry).toHaveBeenCalledTimes(1);
   });
 
@@ -194,7 +199,7 @@ describe("spaCy recovery", () => {
     const retry = vi.fn(async () => {});
     const recovery = createSpacyRecovery(ensure, retry);
 
-    await expect(recovery.run(failure)).rejects.toThrow("Download failed.");
+    await expect(recovery.run(failure, "md")).rejects.toThrow("Download failed.");
     expect(recovery.canRecover(failure)).toBe(true);
     expect(retry).not.toHaveBeenCalled();
     expect(spacyRecoveryDetails({ ...failure, code: "other_error" })).toBeNull();
@@ -215,9 +220,18 @@ describe("Speak request selection", () => {
       text: "hello",
       profile: "/profiles/narrator.toml",
       role: "reader",
+      spacy_model_size: null,
       offline: false,
       refresh: false
     });
+  });
+
+
+  it("sends an explicitly selected spaCy tier for profile and direct requests", () => {
+    const selected = { ...preferences, spacyModelSize: "lg" as const };
+
+    expect(buildSpeakRequest("hello", selected).spacy_model_size).toBe("lg");
+    expect(buildSpeakRequest("hello", { ...selected, mode: "direct" }).spacy_model_size).toBe("lg");
   });
 
   it("sends only direct-voice settings in direct mode", () => {
@@ -228,6 +242,7 @@ describe("Speak request selection", () => {
       target: "v1",
       voice: "af_heart",
       language: "en-US",
+      spacy_model_size: null,
       engine_options: { speed: 0.9 },
       offline: false,
       refresh: false

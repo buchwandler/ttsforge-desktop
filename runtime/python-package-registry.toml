@@ -1,0 +1,64 @@
+schema = 1
+
+[[package]]
+id = "readio"
+label = "Readio"
+distribution = "readio"
+requirement = "readio[spacy,documents]>=0.6.9,<0.7"
+role = "framework"
+mutable = true
+removable = false
+
+[[package]]
+id = "voicerender"
+label = "VoiceRender"
+distribution = "voicerender"
+requirement = "voicerender>=0.2.13,<0.3"
+role = "specialist"
+mutable = true
+removable = false
+
+[[package]]
+id = "utterplan"
+label = "UtterPlan"
+distribution = "utterplan"
+requirement = "utterplan[spacy]>=0.6.19,<0.7"
+role = "specialist"
+mutable = true
+removable = false
+
+[[package]]
+id = "ssmdconvert"
+label = "SSMDConvert"
+distribution = "ssmdconvert"
+requirement = "ssmdconvert[pdf,docx]>=0.2.6,<0.3"
+role = "specialist"
+mutable = true
+removable = false
+
+[[package]]
+id = "ssmd"
+label = "SSMD"
+distribution = "ssmd"
+requirement = "ssmd>=0.9.3,<0.10"
+role = "specialist"
+mutable = true
+removable = false
+
+[[package]]
+id = "audiocompose"
+label = "AudioCompose"
+distribution = "audiocompose"
+requirement = "audiocompose>=0.3.12,<0.4"
+role = "specialist"
+mutable = true
+removable = false
+
+[[package]]
+id = "audioexport"
+label = "AudioExport"
+distribution = "audioexport"
+requirement = "audioexport>=0.1.8,<0.2"
+role = "specialist"
+mutable = true
+removable = false

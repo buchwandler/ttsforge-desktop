@@ -1,5 +1,7 @@
 import type { components, paths } from "./api/generated";
 import { TTSFORGE_API_VERSION } from "./api/contract";
+import { installNativeSpacy } from "./native";
+import { inTauri } from "./runtime";
 import {
   mockCancelJob,
   mockCreateDocumentJob,
@@ -421,6 +423,7 @@ export async function ensureSpacy(
   signal?: AbortSignal
 ) {
   if (mockMode()) return mockEnsureSpacy(value.language, value.tier);
+  if (inTauri()) return installNativeSpacy(value);
   return request("/api/v1/resources/spacy/ensure", "post", { body: value, signal });
 }
 

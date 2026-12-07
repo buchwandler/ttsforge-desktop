@@ -1,4 +1,4 @@
-use crate::logging::{log_line, RotatingLog};
+use crate::logging::{log_line, log_line_with_secrets, RotatingLog};
 use crate::runtime;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -40,12 +40,17 @@ fn spawn_reader<R: Read + Send + 'static>(
     reader: R,
     stream: &'static str,
     token: String,
+    mimo_secret: Option<Arc<str>>,
     log: Arc<Mutex<RotatingLog>>,
     readiness: Option<mpsc::Sender<String>>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
         for line in BufReader::new(reader).lines().map_while(Result::ok) {
-            log_line(&log, stream, &line, &token);
+            let mut secrets = vec![token.as_str()];
+            if let Some(secret) = mimo_secret.as_deref() {
+                secrets.push(secret);
+            }
+            log_line_with_secrets(&log, stream, &line, &secrets);
             if let Some(readiness) = &readiness {
                 let _ = readiness.send(line);
             }
@@ -116,6 +121,18 @@ fn backend_port(info: &BackendInfo) -> Result<u16, String> {
         .and_then(|port| port.parse().ok())
         .filter(|port| *port != 0)
         .ok_or_else(|| "Managed TTSForge backend has an invalid local URL.".into())
+}
+
+fn encode_query_component(value: &str) -> String {
+    let mut encoded = String::new();
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
 }
 
 fn active_jobs_in_response(value: &Value) -> Result<bool, String> {
@@ -358,6 +375,18 @@ impl BackendState {
         authenticated_get(backend_port(&info)?, &info.token, "/api/v1/catalog/engines").map(Some)
     }
 
+    pub fn spacy_models(&mut self, language: &str) -> Result<Option<Value>, String> {
+        let Some(info) = self.info_if_running() else {
+            return Ok(None);
+        };
+        let port = backend_port(&info)?;
+        let path = format!(
+            "/api/v1/resources/spacy?language={}",
+            encode_query_component(language)
+        );
+        authenticated_get(port, &info.token, &path).map(Some)
+    }
+
     pub fn has_active_jobs(&mut self) -> Result<bool, String> {
         let Some(info) = self.info_if_running() else {
             return Ok(false);
@@ -401,6 +430,7 @@ impl BackendState {
         } else {
             None
         };
+        let mimo_credentials = crate::provider_credentials::backend_credentials(app)?;
         let mut command = Command::new(&python);
         command
             .args(server_args(&state_root, &token, origin.as_deref()))
@@ -408,6 +438,8 @@ impl BackendState {
             .env("PATH", runtime::backend_path(&runtime_root)?)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        let mimo_secret =
+            crate::provider_credentials::apply_backend_environment(&mut command, mimo_credentials);
         configure_process_group(&mut command);
 
         let mut child = command
@@ -426,6 +458,7 @@ impl BackendState {
             stdout,
             "stdout",
             token.clone(),
+            mimo_secret.clone(),
             logger.clone(),
             Some(readiness_tx),
         )];
@@ -433,6 +466,7 @@ impl BackendState {
             stderr,
             "stderr",
             token.clone(),
+            mimo_secret.clone(),
             logger.clone(),
             None,
         ));
@@ -538,6 +572,14 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
+    #[test]
+    fn spacy_language_query_is_percent_encoded() {
+        assert_eq!(super::encode_query_component("pt-BR"), "pt-BR");
+        assert_eq!(
+            super::encode_query_component("en&admin=1"),
+            "en%26admin%3D1"
+        );
+    }
     #[cfg(target_os = "linux")]
     static PARENT_DIED: AtomicBool = AtomicBool::new(false);
 

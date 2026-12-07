@@ -7,6 +7,8 @@ export function buildSpeakRequest(text: string, preferences: SpeakPreferences): 
       text,
       profile: preferences.profilePath,
       role: preferences.role || null,
+      spacy_model_size:
+        preferences.spacyModelSize === "auto" ? null : preferences.spacyModelSize,
       offline: false,
       refresh: false
     };
@@ -17,6 +19,8 @@ export function buildSpeakRequest(text: string, preferences: SpeakPreferences): 
     target: preferences.target,
     voice: preferences.voice || null,
     language: preferences.language,
+    spacy_model_size:
+      preferences.spacyModelSize === "auto" ? null : preferences.spacyModelSize,
     engine_options: preferences.engineOptions,
     offline: false,
     refresh: false

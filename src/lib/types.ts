@@ -7,8 +7,34 @@ export type JsonValue =
   | string
   | JsonValue[]
   | { [key: string]: JsonValue };
+export type ManagedPackageState = "ready" | "missing" | "incompatible";
+
+export interface ManagedPackageStatus {
+  id: string;
+  label: string;
+  distribution: string;
+  supportedRequirement: string;
+  installedVersion: string | null;
+  state: ManagedPackageState;
+}
+
+export type MimoCredentialKind = "pay_as_you_go" | "token_plan";
+
+export interface MimoCredentialStatus {
+  configured: boolean;
+  credentialKind: MimoCredentialKind | null;
+  baseUrl: string | null;
+  keyHint: string | null;
+}
+
+export interface MimoCredentialInput {
+  credentialKind: MimoCredentialKind;
+  apiKey: string;
+  baseUrl: string | null;
+}
 
 export interface RuntimeStatus {
+
   installed: boolean;
   runtimeDir: string | null;
   pythonVersion: string | null;

@@ -21,6 +21,8 @@ base64 = "0.22"
 arboard = "3.7"
 rodio = "0.20"
 toml = "0.8.2"
+url = "2"
+keyring = { version = "3.6.3", default-features = false, features = ["apple-native", "windows-native", "sync-secret-service"] }
 libc = "0.2"
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"

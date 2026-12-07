@@ -12,6 +12,8 @@ import DocumentsPage from "../src/components/DocumentsPage.svelte";
 import DiagnosticsPage from "../src/components/DiagnosticsPage.svelte";
 import VoiceSelector from "../src/components/VoiceSelector.svelte";
 import SpacyRecoveryPanel from "../src/components/SpacyRecoveryPanel.svelte";
+import CorePythonLibraries from "../src/components/CorePythonLibraries.svelte";
+import MimoCredentialSettings from "../src/components/MimoCredentialSettings.svelte";
 import { mockDesktopRuntimeStatus } from "../src/lib/mock";
 import type { RuntimeResponse } from "../src/lib/api";
 import JobHistory from "../src/components/JobHistory.svelte";
@@ -20,6 +22,62 @@ import { mockCreateDocumentJob } from "../src/lib/mock";
 import type { JobSummary } from "../src/lib/types";
 
 describe("product surface components", () => {
+  it("keeps the saved MiMo key out of the password field and warns about Token Plan eligibility", () => {
+    const { body } = render(MimoCredentialSettings, {
+      props: {
+        nativeDesktop: true,
+        initialStatus: {
+          configured: true,
+          credentialKind: "token_plan",
+          baseUrl: "https://token-plan-ams.xiaomimimo.com/v1",
+          keyHint: "must-not-be-rendered"
+        }
+      }
+    });
+    const passwordInput = body.match(/<input[^>]*type="password"[^>]*>/)?.[0] ?? "";
+    expect(body).toContain("Credentials configured");
+    expect(body).toContain("https://token-plan-ams.xiaomimimo.com/v1");
+    expect(body).toContain("Token Plan endpoints are supported technically.");
+    expect(body).toContain("verify that your subscription permits this application use");
+    expect(body).not.toContain("must-not-be-rendered");
+    expect(passwordInput).toContain('value=""');
+  });
+
+  it("uses pay-as-you-go by default without showing the Token Plan warning", () => {
+    const { body } = render(MimoCredentialSettings, { props: { nativeDesktop: true } });
+    expect(body).toContain("Pay-as-you-go API key");
+    expect(body).not.toContain("Token Plan endpoints are supported technically.");
+  });
+
+  it("shows bounded core Python library management separately from the runtime", () => {
+    const { body } = render(CorePythonLibraries, {
+      props: {
+        packages: [{
+          id: "readio",
+          label: "Readio",
+          distribution: "readio",
+          supportedRequirement: "readio[spacy,documents]>=0.6.9,<0.7",
+          installedVersion: "0.6.9",
+          state: "ready"
+        }],
+        nativeDesktop: true,
+        loading: false,
+        busy: false,
+        operation: "",
+        message: "",
+        onUpdate: vi.fn(),
+        onRepair: vi.fn(),
+        onUpdateAll: vi.fn()
+      }
+    });
+    expect(body).toContain("Core Python libraries");
+    expect(body).toContain("TTSForge stays pinned");
+    expect(body).toContain("readio 0.6.9");
+    expect(body).toContain("Supported: readio[spacy,documents]>=0.6.9,&lt;0.7");
+    expect(body).toContain("Update all");
+    expect(body).toContain("Repair");
+  });
+
   it("marks the active destination in a labeled navigation landmark", () => {
     const { body } = render(Navigation, { props: { active: "audiobooks", onNavigate: vi.fn() } });
     expect(body).toContain('<nav aria-label="Main navigation"');
@@ -112,27 +170,57 @@ describe("product surface components", () => {
   });
 
 
-  it("shows the explicit language-model action, progress, and installation failure", () => {
+  it("shows selectable model tiers and installed state in language-model recovery", () => {
+    const inventory = [
+      { language: "pt-BR", tier: "sm", model: "pt_core_news_sm", installed: true, spacy_version: "3.8.0", model_version: "3.8.0" },
+      { language: "pt-BR", tier: "md", model: "pt_core_news_md", installed: false, spacy_version: "3.8.0", model_version: null },
+      { language: "pt-BR", tier: "lg", model: "pt_core_news_lg", installed: false, spacy_version: "3.8.0", model_version: null },
+      { language: "pt-BR", tier: "trf", model: "pt_core_news_trf", installed: false, spacy_version: "3.8.0", model_version: null }
+    ];
     const renderPanel = (busy: boolean, installError = "") => render(SpacyRecoveryPanel, {
       props: {
-        language: "en-US",
-        model: "en_core_web_sm",
+        language: "pt-BR",
+        recommendedTier: "md",
+        recommendedModel: "pt_core_news_md",
+        inventory,
+        selectedTier: "lg",
         busy,
         retryAvailable: true,
         installError,
+        onTierChange: vi.fn(),
         onInstall: vi.fn()
       }
     });
 
     const available = renderPanel(false);
-    expect(available.body).toContain("The local language model");
-    expect(available.body).toContain("Install required language model");
+    expect(available.body).toContain("Model to install");
+    expect(available.body).toContain("pt_core_news_sm");
+    expect(available.body).toContain("pt_core_news_lg");
+    expect(available.body).toContain("Installed");
+    expect(available.body).toContain("Missing");
+    expect(available.body).toContain("Install selected model and retry");
 
     const pending = renderPanel(true, "Model download failed.");
-    expect(pending.body).toContain("Installing required language model…");
+    expect(pending.body).toContain("Installing lg model…");
     expect(pending.body).toContain("Model download failed.");
     expect(pending.body).toContain('role="alert"');
     expect(pending.body).toMatch(/button[^>]*disabled/);
+
+
+    const fallback = render(SpacyRecoveryPanel, {
+      props: {
+        language: "pt-BR",
+        recommendedTier: "md",
+        recommendedModel: "pt_core_news_md",
+        selectedTier: "md",
+        inventory: null,
+        inventoryError: "Network unavailable.",
+        onTierChange: vi.fn(),
+        onInstall: vi.fn()
+      }
+    });
+    expect(fallback.body).toContain("pt_core_news_md");
+    expect(fallback.body).toContain("server recommendation remains available");
   });
   it("announces library loading and exposes project refresh controls", () => {
     const { body } = render(LibraryPage, {

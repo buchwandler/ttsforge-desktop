@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { autostartEnabled, configureGlobalShortcuts, setAutostartEnabled } from "../lib/native";
+  import MimoCredentialSettings from "./MimoCredentialSettings.svelte";
   import type { NativePreferences } from "../lib/settings";
 
   export let libraryRoot = "";
@@ -85,6 +86,7 @@
       </div>
     </label>
   </div>
+  <MimoCredentialSettings nativeDesktop={nativeFileActions} />
   <div class="native-settings">
     <h3>Native integrations</h3>
     <label class="toggle"><input type="checkbox" checked={startAtLogin} disabled={!nativeFileActions} onchange={(event) => updateAutostart(event.currentTarget.checked)} /><span>Start TTSForge at login</span></label>

@@ -6,4 +6,4 @@ readio_min_version = "0.6.9"
 static_ffmpeg_version = "3.0"
 uv_version = "0.13.7"
 api_version = 1
-openapi_sha256 = "d0375712314a66667eb9d9fc0a74596ce9ee966cb7b9ab018f489fc30a834563"
+openapi_sha256 = "aefba6aca923b4f9f346ac0755aca935194c49c41a1395d241c533ca132b36a8"

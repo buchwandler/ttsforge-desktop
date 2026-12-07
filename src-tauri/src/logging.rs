@@ -81,11 +81,16 @@ fn rotated_path(path: &Path, index: usize) -> PathBuf {
 }
 
 pub(crate) fn log_line(log: &SharedLog, stream: &str, line: &str, token: &str) {
-    let line = if token.is_empty() {
-        line.to_owned()
-    } else {
-        line.replace(token, "[REDACTED]")
-    };
+    log_line_with_secrets(log, stream, line, &[token]);
+}
+
+pub(crate) fn log_line_with_secrets(log: &SharedLog, stream: &str, line: &str, secrets: &[&str]) {
+    let line = secrets
+        .iter()
+        .filter(|secret| !secret.is_empty())
+        .fold(line.to_owned(), |line, secret| {
+            line.replace(secret, "[REDACTED]")
+        });
     if let Ok(mut log) = log.lock() {
         let _ = log.write_line(&format!("[{stream}] {line}"));
     }
@@ -183,8 +188,8 @@ fn diagnostic_log_info_for(app_data: &Path) -> DiagnosticLogInfo {
 #[cfg(test)]
 mod tests {
     use super::{
-        backend_log_path, diagnostic_log_info_for, log_line, runtime_log_path, write_event,
-        write_process_output, RotatingLog, SharedLog, LOG_LIMIT,
+        backend_log_path, diagnostic_log_info_for, log_line_with_secrets, runtime_log_path,
+        write_event, write_process_output, RotatingLog, SharedLog, LOG_LIMIT,
     };
     use std::fs;
     use std::path::PathBuf;
@@ -217,15 +222,21 @@ mod tests {
     }
 
     #[test]
-    fn backend_log_redacts_auth_tokens() {
+    fn backend_log_redacts_auth_tokens_and_provider_keys() {
         let dir = test_directory("log-redaction");
         let path = dir.join("backend.log");
         let log = shared_log(path.clone());
-        log_line(&log, "stdout", "credential=secret-value", "secret-value");
+        log_line_with_secrets(
+            &log,
+            "stdout",
+            "credential=secret-value provider=mimo-secret",
+            &["secret-value", "mimo-secret"],
+        );
         drop(log);
         let contents = fs::read_to_string(path).unwrap();
         assert!(contents.contains("[REDACTED]"));
         assert!(!contents.contains("secret-value"));
+        assert!(!contents.contains("mimo-secret"));
         fs::remove_dir_all(dir).unwrap();
     }
 

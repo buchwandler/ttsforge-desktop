@@ -1,4 +1,7 @@
+import type { ManagedPackageStatus, MimoCredentialInput, MimoCredentialStatus } from "./types";
 import { invoke } from "@tauri-apps/api/core";
+import type { components } from "./api/generated";
+import type { SpacyModel } from "./types";
 import { inTauri } from "./runtime";
 
 export interface NativeCapabilities {
@@ -64,6 +67,52 @@ export function diagnosticLogInfo(): Promise<DiagnosticLogInfo | null> {
 }
 export function listAudioDevices(): Promise<AudioDevice[]> {
   return inTauri() ? invoke<AudioDevice[]>("audio_devices") : Promise.resolve([]);
+
+
+}
+
+
+export function managedPackageStatus(): Promise<ManagedPackageStatus[]> {
+  if (!inTauri()) return Promise.reject(new Error("Managed package management is unavailable in the browser."));
+  return invoke<ManagedPackageStatus[]>("managed_package_status");
+}
+
+export function updateManagedPackage(packageId: string): Promise<ManagedPackageStatus[]> {
+  if (!inTauri()) return Promise.reject(new Error("Managed package management is unavailable in the browser."));
+  return invoke<ManagedPackageStatus[]>("update_managed_package", { packageId });
+}
+
+export function repairManagedPackage(packageId: string): Promise<ManagedPackageStatus[]> {
+  if (!inTauri()) return Promise.reject(new Error("Managed package management is unavailable in the browser."));
+  return invoke<ManagedPackageStatus[]>("repair_managed_package", { packageId });
+}
+
+export function updateManagedPackages(): Promise<ManagedPackageStatus[]> {
+  if (!inTauri()) return Promise.reject(new Error("Managed package management is unavailable in the browser."));
+  return invoke<ManagedPackageStatus[]>("update_managed_packages");
+}
+
+export function mimoCredentialStatus(): Promise<MimoCredentialStatus> {
+  if (!inTauri()) return Promise.reject(new Error("MiMo credentials are only available in the desktop app."));
+  return invoke<MimoCredentialStatus>("mimo_credential_status");
+}
+
+export function saveMimoCredentials(input: MimoCredentialInput): Promise<MimoCredentialStatus> {
+  if (!inTauri()) return Promise.reject(new Error("MiMo credentials are only available in the desktop app."));
+  return invoke<MimoCredentialStatus>("save_mimo_credentials", { input });
+}
+
+export function clearMimoCredentials(): Promise<MimoCredentialStatus> {
+  if (!inTauri()) return Promise.reject(new Error("MiMo credentials are only available in the desktop app."));
+  return invoke<MimoCredentialStatus>("clear_mimo_credentials");
+}
+
+
+export function installNativeSpacy(
+  value: components["schemas"]["SpacyEnsureRequest"]
+): Promise<SpacyModel> {
+  if (!inTauri()) return Promise.reject(new Error("Native spaCy provisioning is unavailable in the browser."));
+  return invoke<SpacyModel>("install_spacy_model", { language: value.language, tier: value.tier });
 }
 
 function base64(bytes: Uint8Array): string {

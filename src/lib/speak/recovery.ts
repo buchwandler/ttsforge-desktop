@@ -22,15 +22,16 @@ export function spacyRecoveryDetails(failure: SpeakFailure | null): SpacyRecover
   return { language, tier, model: typeof model === "string" && model.trim() ? model : null };
 }
 
+
 export interface SpacyRecoveryController {
   canRecover(failure: SpeakFailure | null): boolean;
-  run(failure: SpeakFailure | null): Promise<boolean>;
+  run(failure: SpeakFailure | null, tier: SpacyTier): Promise<boolean>;
   reset(): void;
 }
 
 export function createSpacyRecovery(
   ensure: (request: SpacyEnsureRequest) => Promise<unknown>,
-  retry: () => Promise<void>
+  retry: (tier: SpacyTier) => Promise<void>
 ): SpacyRecoveryController {
   let busy = false;
   let retried = false;
@@ -39,14 +40,14 @@ export function createSpacyRecovery(
     canRecover(failure) {
       return !retried && spacyRecoveryDetails(failure) !== null;
     },
-    async run(failure) {
+    async run(failure, tier) {
       const details = spacyRecoveryDetails(failure);
       if (!details || busy || retried) return false;
       busy = true;
       try {
-        await ensure({ language: details.language, tier: details.tier, offline: false });
+        await ensure({ language: details.language, tier, offline: false });
         retried = true;
-        await retry();
+        await retry(tier);
         return true;
       } finally {
         busy = false;
